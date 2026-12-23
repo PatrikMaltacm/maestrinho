@@ -42,6 +42,7 @@ export function ActiveFloorStage({
     (state) => state.setActiveFloorCamera,
   );
   const addCanvasNode = useAppStore((state) => state.addCanvasNode);
+  const renameCanvasNode = useAppStore((state) => state.renameCanvasNode);
   const moveCanvasNode = useAppStore((state) => state.moveCanvasNode);
   const resizeCanvasNode = useAppStore((state) => state.resizeCanvasNode);
   const removeCanvasNode = useAppStore((state) => state.removeCanvasNode);
@@ -178,6 +179,7 @@ export function ActiveFloorStage({
       onCreateNote={handleCreateNote}
       onMoveNode={moveCanvasNode}
       onResizeNode={resizeCanvasNode}
+      onRenameNode={renameCanvasNode}
       onRemoveNode={removeCanvasNode}
       onAddCableEdge={(sourceId, targetId) => {
         addCableEdge(sourceId, targetId);

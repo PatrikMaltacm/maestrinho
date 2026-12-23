@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BUILTIN_PROVIDERS,
+  buildProviderEntries,
+  getProviderStatusSummary,
   type ProviderDescriptor,
+  type ProviderEntry,
   type ProviderInfo,
 } from '../lib/providersClient';
 import { IconTooltip } from './IconTooltip';
@@ -14,38 +16,6 @@ interface ProviderMenuProps {
   onRefreshProviders?: () => void;
 }
 
-interface MenuEntry extends ProviderDescriptor {
-  info?: ProviderInfo;
-}
-
-function getStatusSummary(
-  info: ProviderInfo | undefined,
-  loading: boolean,
-): { label: string; dotClass: string } {
-  if (!info) {
-    return loading
-      ? { label: 'Verificando', dotClass: 'bg-zinc-500 animate-pulse' }
-      : { label: '—', dotClass: 'bg-zinc-600' };
-  }
-
-  switch (info.status.state) {
-    case 'authenticated':
-      return { label: 'Logado', dotClass: 'bg-emerald-400' };
-    case 'notRequired':
-      return info.installed
-        ? { label: 'Instalado', dotClass: 'bg-emerald-400/80' }
-        : { label: 'Não instalado', dotClass: 'bg-zinc-600' };
-    case 'unauthenticated':
-      return { label: 'Deslogado', dotClass: 'bg-amber-400' };
-    case 'notInstalled':
-      return { label: 'Não instalado', dotClass: 'bg-zinc-600' };
-    case 'timeout':
-      return { label: 'Timeout', dotClass: 'bg-amber-400' };
-    case 'error':
-      return { label: 'Erro', dotClass: 'bg-rose-400' };
-  }
-}
-
 export function ProviderMenu({
   providers,
   loading,
@@ -55,24 +25,10 @@ export function ProviderMenu({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const entries = useMemo<MenuEntry[]>(() => {
-    if (providers.length === 0) {
-      return BUILTIN_PROVIDERS.map((descriptor) => ({ ...descriptor }));
-    }
-    return providers.map((info) => {
-      const builtin = BUILTIN_PROVIDERS.find(
-        (candidate) => candidate.id === info.id || candidate.kind === info.kind,
-      );
-      return {
-        id: info.id,
-        kind: info.kind,
-        label: info.label,
-        shortLabel: builtin?.shortLabel ?? info.label,
-        nodeKind: info.kind === 'shell' ? 'terminal' : 'agent',
-        info,
-      };
-    });
-  }, [providers]);
+  const entries = useMemo<ProviderEntry[]>(
+    () => buildProviderEntries(providers),
+    [providers],
+  );
 
   useEffect(() => {
     if (!open) {
@@ -132,7 +88,7 @@ export function ProviderMenu({
 
           <div className="space-y-0.5">
             {entries.map((entry) => {
-              const status = getStatusSummary(entry.info, loading);
+              const status = getProviderStatusSummary(entry.info, loading);
               const detail =
                 entry.info?.status.state === 'error'
                   ? `${entry.label} — ${entry.info.status.message}`

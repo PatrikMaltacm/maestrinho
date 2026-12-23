@@ -97,6 +97,59 @@ export interface ProviderDescriptor {
   nodeKind: 'agent' | 'terminal';
 }
 
+export interface ProviderEntry extends ProviderDescriptor {
+  info?: ProviderInfo;
+}
+
+export function buildProviderEntries(
+  providers: readonly ProviderInfo[],
+): ProviderEntry[] {
+  if (providers.length === 0) {
+    return BUILTIN_PROVIDERS.map((descriptor) => ({ ...descriptor }));
+  }
+  return providers.map((info) => {
+    const builtin = BUILTIN_PROVIDERS.find(
+      (candidate) => candidate.id === info.id || candidate.kind === info.kind,
+    );
+    return {
+      id: info.id,
+      kind: info.kind,
+      label: info.label,
+      shortLabel: builtin?.shortLabel ?? info.label,
+      nodeKind: info.kind === 'shell' ? 'terminal' : 'agent',
+      info,
+    };
+  });
+}
+
+export function getProviderStatusSummary(
+  info: ProviderInfo | undefined,
+  loading: boolean,
+): { label: string; dotClass: string } {
+  if (!info) {
+    return loading
+      ? { label: 'Verificando', dotClass: 'bg-zinc-500 animate-pulse' }
+      : { label: '—', dotClass: 'bg-zinc-600' };
+  }
+
+  switch (info.status.state) {
+    case 'authenticated':
+      return { label: 'Logado', dotClass: 'bg-emerald-400' };
+    case 'notRequired':
+      return info.installed
+        ? { label: 'Instalado', dotClass: 'bg-emerald-400/80' }
+        : { label: 'Não instalado', dotClass: 'bg-zinc-600' };
+    case 'unauthenticated':
+      return { label: 'Deslogado', dotClass: 'bg-amber-400' };
+    case 'notInstalled':
+      return { label: 'Não instalado', dotClass: 'bg-zinc-600' };
+    case 'timeout':
+      return { label: 'Timeout', dotClass: 'bg-amber-400' };
+    case 'error':
+      return { label: 'Erro', dotClass: 'bg-rose-400' };
+  }
+}
+
 export const BUILTIN_PROVIDERS: readonly ProviderDescriptor[] = [
   {
     id: 'agy',
