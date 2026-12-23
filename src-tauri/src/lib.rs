@@ -21,12 +21,25 @@ pub fn run() {
     let pty_manager = Arc::new(pty::PtyManager::default());
     let note_watcher_manager = Arc::new(notes::NoteWatcherManager::default());
     let message_broker = Arc::new(broker::MessageBroker::default());
+    let wakeup_writer: Arc<dyn broker::wakeup::PtyWriter> = pty_manager.clone();
+    let wakeup_dispatcher = Arc::new(broker::wakeup::WakeupDispatcher::new(
+        Arc::clone(&message_broker),
+        wakeup_writer,
+        broker::wakeup::WakeupConfig::default(),
+    ));
     let exit_broker = Arc::clone(&message_broker);
+    let exit_wakeup = Arc::clone(&wakeup_dispatcher);
     pty_manager.set_on_session_exit(Arc::new(move |session_id| {
+        exit_wakeup.clear_session(session_id);
         exit_broker.revoke_by_session(session_id);
+    }));
+    let output_wakeup = Arc::clone(&wakeup_dispatcher);
+    pty_manager.set_on_session_output(Arc::new(move |session_id, bytes| {
+        output_wakeup.record_output(session_id, bytes, std::time::Instant::now());
     }));
     let broker_server = broker::transport::BrokerServer::start(Arc::clone(&message_broker)).ok();
     let broker_server_state = Arc::new(Mutex::new(broker_server));
+    wakeup_dispatcher.start();
 
     let floor_cleanup = Arc::new(floors::CompositeFloorCleanup::new(vec![
         Arc::new(floors::PtyFloorCleanup::new(Arc::clone(&pty_manager))),
@@ -47,6 +60,7 @@ pub fn run() {
         .manage(pty_manager)
         .manage(note_watcher_manager)
         .manage(message_broker)
+        .manage(wakeup_dispatcher)
         .manage(broker_server_state)
         .manage(floor_manager)
         .manage(provider_registry)
@@ -84,6 +98,8 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
+            let wakeup = app_handle.state::<Arc<broker::wakeup::WakeupDispatcher>>();
+            wakeup.stop();
             let server_state = app_handle
                 .state::<Arc<Mutex<Option<broker::transport::BrokerServer>>>>();
             let server = server_state

@@ -156,12 +156,14 @@ impl PtySession {
 }
 
 pub type SessionExitCallback = Arc<dyn Fn(&str) + Send + Sync>;
+pub type SessionOutputCallback = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
 
 pub struct PtyManager {
     backend: Arc<dyn ExecutionBackend>,
     batch_config: BatchConfig,
     sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
     on_session_exit: Arc<Mutex<Option<SessionExitCallback>>>,
+    on_session_output: Arc<Mutex<Option<SessionOutputCallback>>>,
 }
 
 impl Default for PtyManager {
@@ -177,12 +179,20 @@ impl PtyManager {
             batch_config,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             on_session_exit: Arc::new(Mutex::new(None)),
+            on_session_output: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn set_on_session_exit(&self, callback: SessionExitCallback) {
         *self
             .on_session_exit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(callback);
+    }
+
+    pub fn set_on_session_output(&self, callback: SessionOutputCallback) {
+        *self
+            .on_session_output
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(callback);
     }
@@ -288,6 +298,8 @@ impl PtyManager {
 
         // 2. Dedicated reader thread (blocking read holds zero locks).
         let reader_tracker = Arc::clone(&workers);
+        let reader_on_output = Arc::clone(&self.on_session_output);
+        let reader_session_id = session_id.clone();
         let mut reader = spawned.reader;
         if let Err(err) = thread::Builder::new()
             .name(format!("pty-reader-{session_id}"))
@@ -298,6 +310,13 @@ impl PtyManager {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
+                            let cb = reader_on_output
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .clone();
+                            if let Some(callback) = cb {
+                                callback(&reader_session_id, &buf[..n]);
+                            }
                             if batch_tx.send(buf[..n].to_vec()).is_err() {
                                 break;
                             }

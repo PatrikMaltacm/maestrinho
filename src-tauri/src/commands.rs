@@ -6,6 +6,7 @@ use tauri::{AppHandle, State};
 
 use crate::broker::protocol::{BrokerError, MessageEnvelope, PauseScope};
 use crate::broker::store::BrokerSnapshot;
+use crate::broker::wakeup::{WakeupDispatcher, WakeupProfile};
 use crate::broker::{
     BrokerInfo, FloorTopology, MessageBroker, ENV_IPC_ADDR, ENV_NODE_ID, ENV_TOKEN,
 };
@@ -52,10 +53,12 @@ pub fn pty_spawn(
     on_output: Channel<InvokeResponseBody>,
     manager: State<'_, Arc<PtyManager>>,
     broker: State<'_, Arc<MessageBroker>>,
+    wakeup: State<'_, Arc<WakeupDispatcher>>,
 ) -> Result<PtySpawnResponse, PtyError> {
     // Always strip caller-supplied MAESTRINHO_* vars case-insensitively (even when node_id is None).
     sanitize_broker_env(&mut request.env);
 
+    let inferred_profile = WakeupProfile::infer_from_command(request.command.as_deref());
     let bound_node_id = request.node_id.clone();
     if let Some(ref node_id) = bound_node_id {
         let injected = broker
@@ -68,6 +71,7 @@ pub fn pty_spawn(
 
     match manager.spawn(request, Arc::new(on_output)) {
         Ok(response) => {
+            wakeup.set_session_profile(&response.id, inferred_profile);
             if let Some(node_id) = bound_node_id {
                 broker.bind_session_node(&response.id, &node_id);
             }
