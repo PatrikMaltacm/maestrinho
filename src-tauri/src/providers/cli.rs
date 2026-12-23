@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use crate::contracts::ProviderKind;
 use crate::providers::{
-    find_executable_in_path, validate_env_map, validate_extra_args, validate_floor_cwd,
-    validate_model_flag, AgentProvider, EnvLookup, LaunchOptions, ProbeResult, ProcessProbe,
-    ProviderAuthStatus, ProviderError, ProviderLaunchSpec, SystemEnvLookup, SystemProcessProbe,
-    DEFAULT_STATUS_TIMEOUT,
+    find_executable_in_path, validate_args_for_executable, validate_env_map, validate_extra_args,
+    validate_floor_cwd, validate_model_flag, AgentProvider, EnvLookup, LaunchOptions, ProbeResult,
+    ProcessProbe, ProviderAuthStatus, ProviderError, ProviderLaunchSpec, SystemEnvLookup,
+    SystemProcessProbe, DEFAULT_STATUS_TIMEOUT,
 };
 
 /// Declarative specification for an external AI CLI agent provider.
@@ -181,11 +181,13 @@ impl CliProvider {
             let bin_exe = format!("{bin}.exe");
             let bin_cmd = format!("{bin}.cmd");
             let dot_bin = format!(".{bin}");
+            let mut cmd_fallbacks = Vec::new();
 
+            // Prefer native `.exe` binaries across common install directories before `.cmd` shims.
             if let Some(app_data) = self.env.var_os("APPDATA") {
                 let npm = PathBuf::from(app_data).join("npm");
-                candidates.push(npm.join(&bin_cmd));
                 candidates.push(npm.join(&bin_exe));
+                cmd_fallbacks.push(npm.join(&bin_cmd));
             }
             if let Some(local_app_data) = self.env.var_os("LOCALAPPDATA") {
                 let base = PathBuf::from(local_app_data);
@@ -199,8 +201,9 @@ impl CliProvider {
                 candidates.push(base.join(&dot_bin).join("bin").join(&bin_exe));
                 candidates.push(base.join(".bun").join("bin").join(&bin_exe));
                 candidates.push(base.join("scoop").join("shims").join(&bin_exe));
-                candidates.push(base.join("scoop").join("shims").join(&bin_cmd));
+                cmd_fallbacks.push(base.join("scoop").join("shims").join(&bin_cmd));
             }
+            candidates.extend(cmd_fallbacks);
         } else {
             let dot_bin = format!(".{bin}");
             if let Some(home) = self.env.var_os("HOME") {
@@ -305,6 +308,7 @@ impl AgentProvider for CliProvider {
             args.push(validated_model);
         }
         args.extend(options.extra_args.iter().cloned());
+        validate_args_for_executable(&exe, &args)?;
 
         Ok(ProviderLaunchSpec {
             provider_id: self.spec.id.to_string(),
@@ -328,10 +332,13 @@ impl AgentProvider for CliProvider {
             .detect()
             .ok_or_else(|| ProviderError::NotInstalled(self.spec.id.to_string()))?;
 
+        let args: Vec<String> = login_args.iter().map(|s| (*s).to_string()).collect();
+        validate_args_for_executable(&exe, &args)?;
+
         Ok(ProviderLaunchSpec {
             provider_id: self.spec.id.to_string(),
             command: exe.to_string_lossy().into_owned(),
-            args: login_args.iter().map(|s| (*s).to_string()).collect(),
+            args,
             cwd,
             env: BTreeMap::new(),
         })

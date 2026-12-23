@@ -218,7 +218,7 @@ export function TerminalNode({
     }
   }, [node.id, isVisible, zoom, isLifted, isDocked, focused]);
 
-  const handleStartAgyLogin = () => {
+  const handleStartLogin = () => {
     void terminalSessions.restartWithRequest(
       node.id,
       floor.id,
@@ -297,7 +297,7 @@ export function TerminalNode({
             {providerUnauthenticated && (
               <button
                 type="button"
-                onClick={handleStartAgyLogin}
+                onClick={handleStartLogin}
                 className="rounded-md border border-white/15 bg-white/[0.06] px-2 py-0.5 font-medium text-zinc-100 transition hover:bg-white/[0.12]"
               >
                 {isAgy ? 'Fazer login (agy login)' : `Fazer login (${providerId})`}

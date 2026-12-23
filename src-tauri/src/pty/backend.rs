@@ -151,14 +151,31 @@ pub fn resolve_spawn_config(req: &PtySpawnRequest) -> Result<ResolvedSpawnConfig
     let command = match req.command.as_deref() {
         None => default_shell_command(),
         Some(cmd) => {
-            if cmd.trim().is_empty() || cmd.contains('\0') {
+            if cmd.trim().is_empty() || cmd.contains('\0') || cmd.contains('\r') || cmd.contains('\n')
+            {
                 return Err(PtyError::InvalidCommand(
-                    "comando vazio ou contendo byte nulo".to_string(),
+                    "comando vazio ou contendo byte nulo/quebra de linha".to_string(),
                 ));
             }
             cmd.to_string()
         }
     };
+
+    for arg in &req.args {
+        if arg.contains('\0') || arg.contains('\r') || arg.contains('\n') {
+            return Err(PtyError::InvalidCommand(
+                "argumento contém byte nulo ou quebra de linha".to_string(),
+            ));
+        }
+    }
+
+    #[cfg(windows)]
+    if is_windows_batch_script(Path::new(&command)) {
+        validate_windows_batch_value(&command, "comando batch")?;
+        for arg in &req.args {
+            validate_windows_batch_value(arg, "argumento batch")?;
+        }
+    }
 
     for (key, value) in &req.env {
         if key.trim().is_empty() || key.contains('\0') || key.contains('=') || value.contains('\0')
@@ -176,6 +193,65 @@ pub fn resolve_spawn_config(req: &PtySpawnRequest) -> Result<ResolvedSpawnConfig
         env: req.env.clone(),
         size,
     })
+}
+
+pub fn is_windows_batch_script(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+        .unwrap_or(false)
+}
+
+/// Rejects `cmd.exe` metacharacters and control newlines so `.cmd`/`.bat` shim launches cannot
+/// execute injected shell commands, while preserving spaces, Unicode accents, and normal path chars.
+pub fn validate_windows_batch_value(value: &str, label: &str) -> Result<(), PtyError> {
+    if value.contains('\0')
+        || value.contains('\r')
+        || value.contains('\n')
+        || value.chars().any(|c| {
+            matches!(
+                c,
+                '"' | '&' | '|' | '<' | '>' | '^' | '%' | '!'
+            )
+        })
+    {
+        return Err(PtyError::InvalidCommand(format!(
+            "{label} contém caractere não permitido para execução via cmd.exe"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn windows_comspec() -> std::ffi::OsString {
+    std::env::var_os("ComSpec")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| std::ffi::OsString::from("cmd.exe"))
+}
+
+#[cfg(windows)]
+pub fn build_windows_batch_raw_arg(script: &Path, args: &[&str]) -> Result<String, PtyError> {
+    let script_str = script.to_string_lossy();
+    validate_windows_batch_value(&script_str, "comando batch")?;
+
+    let mut inner = format!("\"{script_str}\"");
+    for arg in args {
+        validate_windows_batch_value(arg, "argumento batch")?;
+        inner.push(' ');
+        if arg.is_empty()
+            || arg
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '=' | ',' | ';' | '(' | ')'))
+        {
+            inner.push('"');
+            inner.push_str(arg);
+            inner.push('"');
+        } else {
+            inner.push_str(arg);
+        }
+    }
+
+    Ok(format!("\"{inner}\""))
 }
 
 pub trait PtyControl: Send + Sync {
@@ -350,7 +426,7 @@ impl LocalPtyBackend {
 
 fn ensure_essential_env(cmd: &mut CommandBuilder, user_env: &BTreeMap<String, String>) {
     #[cfg(windows)]
-    const ESSENTIAL_VARS: &[&str] = &["PATH", "LOCALAPPDATA", "USERPROFILE", "SYSTEMROOT"];
+    const ESSENTIAL_VARS: &[&str] = &["PATH", "LOCALAPPDATA", "USERPROFILE", "SYSTEMROOT", "ComSpec"];
     #[cfg(not(windows))]
     const ESSENTIAL_VARS: &[&str] = &["PATH", "HOME"];
 
@@ -371,17 +447,43 @@ fn ensure_essential_env(cmd: &mut CommandBuilder, user_env: &BTreeMap<String, St
     }
 }
 
-fn build_command(config: &ResolvedSpawnConfig) -> CommandBuilder {
-    let mut cmd = CommandBuilder::new(&config.command);
-    for arg in &config.args {
-        cmd.arg(arg);
-    }
+fn build_command(config: &ResolvedSpawnConfig) -> Result<CommandBuilder, PtyError> {
+    let mut cmd = if cfg!(windows) && is_windows_batch_script(Path::new(&config.command)) {
+        validate_windows_batch_value(&config.command, "comando batch")?;
+        for arg in &config.args {
+            validate_windows_batch_value(arg, "argumento batch")?;
+        }
+
+        #[cfg(windows)]
+        let mut cmd = CommandBuilder::new(windows_comspec());
+        #[cfg(not(windows))]
+        let mut cmd = CommandBuilder::new("cmd.exe");
+
+        // Using `call` keeps the first token after `/c` unquoted so `cmd.exe /s /c` does not
+        // strip outer quotes when multiple arguments (e.g. script path and arg values) are quoted.
+        cmd.arg("/d");
+        cmd.arg("/s");
+        cmd.arg("/c");
+        cmd.arg("call");
+        cmd.arg(&config.command);
+        for arg in &config.args {
+            cmd.arg(arg);
+        }
+        cmd
+    } else {
+        let mut cmd = CommandBuilder::new(&config.command);
+        for arg in &config.args {
+            cmd.arg(arg);
+        }
+        cmd
+    };
+
     cmd.cwd(clean_cwd_for_pty(&config.cwd));
     ensure_essential_env(&mut cmd, &config.env);
     for (key, value) in &config.env {
         cmd.env(key, value);
     }
-    cmd
+    Ok(cmd)
 }
 
 fn clean_cwd_for_pty(cwd: &Path) -> &Path {
@@ -404,7 +506,7 @@ impl ExecutionBackend for LocalPtyBackend {
             })
             .map_err(|err| PtyError::SpawnFailed(format!("openpty falhou: {err}")))?;
 
-        let cmd = build_command(config);
+        let cmd = build_command(config)?;
         let child = pair
             .slave
             .spawn_command(cmd)
@@ -434,5 +536,141 @@ impl ExecutionBackend for LocalPtyBackend {
             writer,
             control: Box::new(control),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_batch_validation_and_pty_spawn_with_spaces_and_accents() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "maestrinho-pty-batch-Área Café-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp batch dir");
+        let shim = dir.join("agent shim.cmd");
+        std::fs::write(
+            &shim,
+            "@echo off\r\necho SHIM_OK:%~1:%~2\r\nexit /b 0\r\n",
+        )
+        .expect("write temp cmd shim");
+
+        let dir_str = dir.to_string_lossy().into_owned();
+        let shim_str = shim.to_string_lossy().into_owned();
+
+        // Reject cmd.exe metacharacters and control newlines in batch spawn requests.
+        for bad_arg in ["ok&calc", "a|b", "%PATH%", "!X!", "a\nb", "a\rb", "\"x\""] {
+            let err = resolve_spawn_config(&PtySpawnRequest {
+                id: None,
+                node_id: None,
+                floor_id: "floor-ground".to_string(),
+                command: Some(shim_str.clone()),
+                args: vec![bad_arg.to_string()],
+                cwd: dir_str.clone(),
+                env: BTreeMap::new(),
+                cols: Some(80),
+                rows: Some(24),
+            });
+            assert!(
+                matches!(err, Err(PtyError::InvalidCommand(_))),
+                "expected InvalidCommand for {bad_arg:?}, got {err:?}"
+            );
+        }
+
+        // Valid `.cmd` shim with spaces + accents spawns cleanly through ConPTY (no OS error 193).
+        let config = resolve_spawn_config(&PtySpawnRequest {
+            id: None,
+            node_id: None,
+            floor_id: "floor-ground".to_string(),
+            command: Some(shim_str),
+            args: vec!["--model".to_string(), "claude sonnet".to_string()],
+            cwd: dir_str,
+            env: BTreeMap::new(),
+            cols: Some(80),
+            rows: Some(24),
+        })
+        .expect("resolve batch spawn config");
+
+        let spawned = LocalPtyBackend::new()
+            .spawn(&config)
+            .expect("spawn .cmd shim via ConPTY");
+
+        let mut reader = spawned.reader;
+        let control = spawned.control;
+        let mut writer = spawned.writer;
+
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let mut collected = Vec::new();
+        let mut replied_dsr = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut exit_status = None;
+
+        while Instant::now() < deadline {
+            while let Ok(chunk) = rx.try_recv() {
+                collected.extend_from_slice(&chunk);
+                if !replied_dsr && collected.windows(4).any(|w| w == b"\x1b[6n") {
+                    replied_dsr = true;
+                    let _ = writer.write_all(b"\x1b[1;1R");
+                    let _ = writer.flush();
+                }
+            }
+            if exit_status.is_none() {
+                exit_status = control.try_wait().expect("try_wait");
+            }
+            let output_now = String::from_utf8_lossy(&collected);
+            if exit_status.is_some() && output_now.contains("SHIM_OK:--model:claude sonnet") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        // Wait briefly for any trailing ConPTY output flush after process exit.
+        let drain_deadline = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < drain_deadline {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(chunk) => collected.extend_from_slice(&chunk),
+                Err(_) => {
+                    if String::from_utf8_lossy(&collected).contains("SHIM_OK:--model:claude sonnet")
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        control.close_master();
+
+        let output = String::from_utf8_lossy(&collected);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            exit_status.and_then(|s| s.exit_code),
+            Some(0),
+            "unexpected exit status; output={output:?}"
+        );
+        assert!(
+            output.contains("SHIM_OK:--model:claude sonnet"),
+            "expected shim output with quoted arg, got {output:?}"
+        );
     }
 }

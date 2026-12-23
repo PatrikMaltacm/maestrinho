@@ -711,4 +711,146 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&floor_dir);
     }
+
+    #[test]
+    fn find_executable_in_path_windows_skips_extensionless_posix_shim() {
+        let bin_dir = r"C:\Users\João Silva\AppData\Roaming\npm";
+        let posix_shim = PathBuf::from(bin_dir).join("codex");
+        let cmd_shim = PathBuf::from(bin_dir).join("codex.cmd");
+        let exe_bin = PathBuf::from(bin_dir).join("codex.exe");
+
+        // Extensionless POSIX shim + `.cmd` -> must pick `.cmd`, never extensionless shim.
+        let env_cmd = MockEnv::new()
+            .with_var("PATH", bin_dir)
+            .with_file(&posix_shim)
+            .with_file(&cmd_shim);
+        assert_eq!(
+            crate::providers::find_executable_in_path(&env_cmd, "codex", true),
+            Some(cmd_shim.clone())
+        );
+
+        // Extensionless POSIX shim + `.cmd` + `.exe` -> must pick `.exe` per default PATHEXT.
+        let env_exe = MockEnv::new()
+            .with_var("PATH", bin_dir)
+            .with_file(&posix_shim)
+            .with_file(&cmd_shim)
+            .with_file(&exe_bin);
+        assert_eq!(
+            crate::providers::find_executable_in_path(&env_exe, "codex", true),
+            Some(exe_bin)
+        );
+
+        // Only extensionless POSIX shim on Windows -> must return None.
+        let env_posix_only = MockEnv::new()
+            .with_var("PATH", bin_dir)
+            .with_file(&posix_shim);
+        assert_eq!(
+            crate::providers::find_executable_in_path(&env_posix_only, "codex", true),
+            None
+        );
+
+        // On Unix, extensionless file is still valid and returned.
+        assert_eq!(
+            crate::providers::find_executable_in_path(&env_posix_only, "codex", false),
+            Some(posix_shim)
+        );
+    }
+
+    #[test]
+    fn cli_fallback_prefers_exe_over_cmd_shim_and_blocks_batch_metacharacters() {
+        let floor_dir = make_temp_floor_dir("cli-batch-Área Café");
+        let floor_str = floor_dir.to_string_lossy().into_owned();
+        let app_data = r"C:\Users\João Silva\AppData\Roaming";
+        let user_profile = r"C:\Users\João Silva";
+        let npm_cmd = PathBuf::from(app_data).join("npm").join("claude.cmd");
+        let npm_exe = PathBuf::from(app_data).join("npm").join("claude.exe");
+        let local_exe = PathBuf::from(user_profile)
+            .join(".local")
+            .join("bin")
+            .join("claude.exe");
+
+        // When `.cmd` and `.exe` both exist in fallback dirs, `.exe` wins.
+        let env_both = Arc::new(
+            MockEnv::new()
+                .with_var("APPDATA", app_data)
+                .with_var("USERPROFILE", user_profile)
+                .with_file(&npm_cmd)
+                .with_file(&local_exe),
+        );
+        let claude_both = CliProvider::claude_code(
+            env_both,
+            Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0)))),
+            Duration::from_secs(1),
+            true,
+        );
+        assert_eq!(claude_both.detect(), Some(local_exe));
+
+        // Within %APPDATA%\npm itself, `.exe` wins over `.cmd`.
+        let env_npm_both = Arc::new(
+            MockEnv::new()
+                .with_var("APPDATA", app_data)
+                .with_file(&npm_cmd)
+                .with_file(&npm_exe),
+        );
+        let claude_npm_both = CliProvider::claude_code(
+            env_npm_both,
+            Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0)))),
+            Duration::from_secs(1),
+            true,
+        );
+        assert_eq!(claude_npm_both.detect(), Some(npm_exe));
+
+        // When only `.cmd` exists, launch accepts safe args and rejects cmd.exe metacharacters.
+        let env_cmd_only = Arc::new(
+            MockEnv::new()
+                .with_var("APPDATA", app_data)
+                .with_file(&npm_cmd),
+        );
+        let claude_cmd = CliProvider::claude_code(
+            env_cmd_only,
+            Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0)))),
+            Duration::from_secs(1),
+            true,
+        );
+        assert_eq!(claude_cmd.detect(), Some(npm_cmd));
+
+        assert!(claude_cmd
+            .resolve_launch(
+                &floor_str,
+                &LaunchOptions {
+                    model: Some("claude-sonnet-4-5".to_string()),
+                    extra_args: vec!["--verbose".to_string()],
+                    env: BTreeMap::new(),
+                },
+            )
+            .is_ok());
+
+        for bad_arg in [
+            "a & calc.exe",
+            "a|whoami",
+            "a<in",
+            "a>out",
+            "a^b",
+            "%COMSPEC%",
+            "!SECRET!",
+            "\"quoted\"",
+            "line1\nline2",
+            "line1\rline2",
+        ] {
+            let res = claude_cmd.resolve_launch(
+                &floor_str,
+                &LaunchOptions {
+                    model: None,
+                    extra_args: vec![bad_arg.to_string()],
+                    env: BTreeMap::new(),
+                },
+            );
+            assert!(
+                matches!(res, Err(ProviderError::InvalidOption(_))),
+                "expected InvalidOption for batch arg={bad_arg:?}, got {res:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&floor_dir);
+    }
 }
