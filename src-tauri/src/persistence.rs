@@ -70,38 +70,36 @@ fn validate_project_root(project_root: &str) -> Result<ResolvedPaths, WorkspaceE
 }
 
 fn ensure_no_symlink_escape(paths: &ResolvedPaths) -> Result<(), WorkspaceError> {
-    if let Ok(meta) = fs::symlink_metadata(&paths.maestrinho_dir) {
-        if meta.file_type().is_symlink() {
-            let target = fs::canonicalize(&paths.maestrinho_dir).map_err(|err| {
-                WorkspaceError::InvalidPath(format!(
-                    "symlink .maestrinho inválido: {err}"
-                ))
-            })?;
-            if !target.starts_with(&paths.canonical_root) {
-                return Err(WorkspaceError::InvalidPath(
-                    ".maestrinho aponta para fora de projectRoot".to_string(),
-                ));
-            }
-        } else if !meta.is_dir() {
+    if fs::symlink_metadata(&paths.maestrinho_dir).is_ok() {
+        let target = fs::canonicalize(&paths.maestrinho_dir).map_err(|err| {
+            WorkspaceError::InvalidPath(format!(
+                ".maestrinho inválido ou inacessível: {err}"
+            ))
+        })?;
+        if !target.starts_with(&paths.canonical_root) {
+            return Err(WorkspaceError::InvalidPath(
+                ".maestrinho aponta para fora de projectRoot".to_string(),
+            ));
+        }
+        if !target.is_dir() {
             return Err(WorkspaceError::InvalidPath(
                 ".maestrinho existe, mas não é um diretório".to_string(),
             ));
         }
     }
 
-    if let Ok(meta) = fs::symlink_metadata(&paths.workspace_file) {
-        if meta.file_type().is_symlink() {
-            let target = fs::canonicalize(&paths.workspace_file).map_err(|err| {
-                WorkspaceError::InvalidPath(format!(
-                    "symlink workspace.json inválido: {err}"
-                ))
-            })?;
-            if !target.starts_with(&paths.canonical_root) {
-                return Err(WorkspaceError::InvalidPath(
-                    "workspace.json aponta para fora de projectRoot".to_string(),
-                ));
-            }
-        } else if !meta.is_file() {
+    if fs::symlink_metadata(&paths.workspace_file).is_ok() {
+        let target = fs::canonicalize(&paths.workspace_file).map_err(|err| {
+            WorkspaceError::InvalidPath(format!(
+                "workspace.json inválido ou inacessível: {err}"
+            ))
+        })?;
+        if !target.starts_with(&paths.canonical_root) {
+            return Err(WorkspaceError::InvalidPath(
+                "workspace.json aponta para fora de projectRoot".to_string(),
+            ));
+        }
+        if !target.is_file() {
             return Err(WorkspaceError::InvalidPath(
                 "workspace.json existe, mas não é um arquivo regular".to_string(),
             ));
@@ -563,6 +561,70 @@ mod tests {
         ));
 
         cleanup_dir(&dir);
+    }
+
+    #[test]
+    fn unsupported_schema_file_is_not_overwritten() {
+        let dir = make_temp_dir("unsupported-schema");
+        let root_str = dir.to_string_lossy().into_owned();
+        let maestrinho_dir = dir.join(MAESTRINHO_DIR_NAME);
+        fs::create_dir_all(&maestrinho_dir).expect("create .maestrinho");
+        let ws_file = maestrinho_dir.join(WORKSPACE_FILE_NAME);
+        let mut future_ws = sample_multi_floor_workspace(&dir);
+        future_ws.schema_version = 99;
+        let original = serde_json::to_string_pretty(&future_ws).expect("serialize future ws");
+        fs::write(&ws_file, &original).expect("write future schema file");
+
+        let candidate = sample_multi_floor_workspace(&dir);
+        assert!(matches!(
+            workspace_save(&root_str, &candidate),
+            Err(WorkspaceError::UnsupportedSchemaVersion(_))
+        ));
+        assert_eq!(fs::read_to_string(&ws_file).expect("read back"), original);
+
+        cleanup_dir(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_ntfs_junction_escape_for_maestrinho_dir() {
+        use std::process::Command;
+
+        let project_dir = make_temp_dir("junction-project");
+        let external_dir = make_temp_dir("junction-external");
+        let junction_path = project_dir.join(MAESTRINHO_DIR_NAME);
+
+        let status = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction_path)
+            .arg(&external_dir)
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J must succeed");
+
+        let root_str = project_dir.to_string_lossy().into_owned();
+        let candidate = sample_multi_floor_workspace(&project_dir);
+
+        assert!(matches!(
+            workspace_open(&root_str),
+            Err(WorkspaceError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            workspace_save(&root_str, &candidate),
+            Err(WorkspaceError::InvalidPath(_))
+        ));
+        assert_eq!(
+            fs::read_dir(&external_dir)
+                .expect("read external dir")
+                .count(),
+            0,
+            "external target must remain untouched"
+        );
+
+        // Remove the junction link itself before deleting directories so the target is never traversed.
+        fs::remove_dir(&junction_path).expect("remove junction link");
+        cleanup_dir(&project_dir);
+        cleanup_dir(&external_dir);
     }
 
     #[test]
