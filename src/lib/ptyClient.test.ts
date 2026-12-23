@@ -10,11 +10,12 @@ import {
   ptySpawn,
   ptyWrite,
   type PtyFrame,
+  type PtyRawPayload,
   type PtySpawnResponse,
 } from './ptyClient';
 
 const mockChannelInstances: Array<{
-  onmessage: ((payload: ArrayBuffer) => void) | null;
+  onmessage: ((payload: PtyRawPayload) => void) | null;
 }> = [];
 
 vi.mock('@tauri-apps/api/core', () => {
@@ -23,7 +24,7 @@ vi.mock('@tauri-apps/api/core', () => {
     constructor() {
       mockChannelInstances.push(
         this as unknown as {
-          onmessage: ((payload: ArrayBuffer) => void) | null;
+          onmessage: ((payload: PtyRawPayload) => void) | null;
         },
       );
     }
@@ -67,6 +68,39 @@ describe('ptyClient', () => {
 
     expect(decodePtyFrame(new ArrayBuffer(0))).toBeNull();
     expect(decodePtyFrame(toArrayBuffer([0xff, 0x01]))).toBeNull();
+    expect(decodePtyFrame([])).toBeNull();
+    expect(decodePtyFrame(null as unknown as PtyRawPayload)).toBeNull();
+  });
+
+  it('decodifica payloads Uint8Array (com byteOffset) e number[] de fallback do Tauri', () => {
+    const sample = '\x1b[38;2;219;177;49m▀ café\x1b[m';
+    const rawUtf8 = new TextEncoder().encode(sample);
+    const frameBytes = [PTY_FRAME_DATA, ...rawUtf8];
+
+    // Uint8Array view with non-zero byteOffset (zero-copy slice)
+    const padded = new Uint8Array([0xaa, 0xbb, ...frameBytes, 0xcc]);
+    const offsetView = padded.subarray(2, 2 + frameBytes.length);
+    const fromView = decodePtyFrame(offsetView);
+    expect(fromView?.type).toBe('data');
+    if (fromView?.type === 'data') {
+      expect(new TextDecoder().decode(fromView.bytes)).toBe(sample);
+    }
+
+    // Fallback JSON number[] payload (Tauri postMessage path for >= 1024-byte frames)
+    const fromArray = decodePtyFrame(frameBytes);
+    expect(fromArray?.type).toBe('data');
+    if (fromArray?.type === 'data') {
+      expect(new TextDecoder().decode(fromArray.bytes)).toBe(sample);
+    }
+
+    const exitJson = new TextEncoder().encode(
+      JSON.stringify({ exitCode: 7, signal: 'SIGTERM' }),
+    );
+    const exitArray = [PTY_FRAME_EXIT, ...exitJson];
+    expect(decodePtyFrame(exitArray)).toEqual({
+      type: 'exit',
+      event: { exitCode: 7, signal: 'SIGTERM' },
+    });
   });
 
   it('reconhece apenas erros estruturados PtyError', () => {
@@ -97,8 +131,18 @@ describe('ptyClient', () => {
     mockChannelInstances[0]?.onmessage?.(
       toArrayBuffer([PTY_FRAME_DATA, 0x6f, 0x6b]),
     );
-    expect(received).toHaveLength(1);
-    expect(received[0]?.type).toBe('data');
+    mockChannelInstances[0]?.onmessage?.([PTY_FRAME_DATA, 0x68, 0x69]);
+    const padded = new Uint8Array([0xff, PTY_FRAME_DATA, 0x21, 0xee]);
+    mockChannelInstances[0]?.onmessage?.(padded.subarray(1, 3));
+    expect(received).toHaveLength(3);
+    expect(received.map((f) => f.type)).toEqual(['data', 'data', 'data']);
+    expect(
+      received
+        .map((f) =>
+          f.type === 'data' ? new TextDecoder().decode(f.bytes) : '',
+        )
+        .join(''),
+    ).toBe('okhi!');
 
     mockedInvoke.mockResolvedValueOnce(undefined);
     await ptyWrite('pty-1', 'echo ok\r');

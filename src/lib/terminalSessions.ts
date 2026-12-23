@@ -16,6 +16,7 @@ import {
 } from './terminalSizing';
 
 export const RESIZE_DEBOUNCE_MS = 140;
+const MAX_PENDING_INPUT_CHUNKS = 64;
 
 export type TerminalLifecycleState = 'idle' | 'starting' | 'running' | 'exited' | 'error';
 
@@ -70,6 +71,7 @@ export interface TerminalSession {
   opened: boolean;
   webglDisabled: boolean;
   resizeTimer: ReturnType<typeof setTimeout> | null;
+  pendingInput: string[];
   dataDisposable: { dispose: () => void } | null;
   listeners: Set<(snapshot: TerminalSnapshot) => void>;
 }
@@ -188,6 +190,7 @@ export class TerminalSessionManager {
       opened: false,
       webglDisabled: false,
       resizeTimer: null,
+      pendingInput: [],
       dataDisposable: null,
       listeners: new Set(),
     };
@@ -197,6 +200,12 @@ export class TerminalSessionManager {
         void this.ptyApi.write(session.sessionId, data).catch(() => {
           // Session may have just exited; exit frame handles status update.
         });
+      } else if (
+        session.status === 'starting' &&
+        session.pendingInput.length < MAX_PENDING_INPUT_CHUNKS
+      ) {
+        // Buffer early terminal responses (e.g. ConPTY DSR \x1b[1;1R) emitted before spawn resolves.
+        session.pendingInput.push(data);
       }
     });
 
@@ -278,6 +287,7 @@ export class TerminalSessionManager {
       return;
     }
     this.clearResizeTimer(session);
+    session.pendingInput = [];
     session.lastCols = 0;
     session.lastRows = 0;
     await this.spawnIntoSession(session, buildRequest);
@@ -288,6 +298,7 @@ export class TerminalSessionManager {
     buildRequest: () => Promise<PtySpawnRequest>,
   ): Promise<void> {
     const epoch = ++session.spawnEpoch;
+    session.pendingInput = [];
     session.status = 'starting';
     session.error = null;
     session.exitCode = null;
@@ -331,6 +342,13 @@ export class TerminalSessionManager {
       session.lastRows = response.rows;
       emit(session);
 
+      if (session.pendingInput.length > 0) {
+        const queued = session.pendingInput.splice(0);
+        for (const chunk of queued) {
+          void this.ptyApi.write(response.id, chunk).catch(() => undefined);
+        }
+      }
+
       if (session.terminal.cols > 0 && session.terminal.rows > 0) {
         this.scheduleResize(
           session.nodeId,
@@ -342,6 +360,7 @@ export class TerminalSessionManager {
       if (!this.isCurrent(session, epoch)) {
         return;
       }
+      session.pendingInput = [];
       session.status = 'error';
       session.error = formatError(err);
       emit(session);
@@ -457,6 +476,7 @@ export class TerminalSessionManager {
     }
     this.sessions.delete(nodeId);
     session.spawnEpoch += 1;
+    session.pendingInput = [];
     this.clearResizeTimer(session);
     session.dataDisposable?.dispose();
     session.listeners.clear();

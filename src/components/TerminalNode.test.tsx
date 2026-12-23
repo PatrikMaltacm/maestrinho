@@ -86,6 +86,7 @@ describe('TerminalNode', () => {
       opened: true,
       webglDisabled: true,
       resizeTimer: null,
+      pendingInput: [],
       dataDisposable: null,
       listeners: new Set<() => void>(),
     });

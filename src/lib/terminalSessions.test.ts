@@ -259,4 +259,153 @@ describe('TerminalSessionManager', () => {
     expect(mockTerm.terminal.write).not.toHaveBeenCalled();
     expect(manager.get('n-race')?.status).toBe('running');
   });
+
+  it('enfileira respostas precoces (DSR) durante starting e descarta se reiniciar/destruir', async () => {
+    type SpawnResponse = Awaited<ReturnType<TerminalPtyApi['spawn']>>;
+    const pending: Array<{
+      resolve: (value: SpawnResponse) => void;
+      onFrame: (frame: PtyFrame) => void;
+    }> = [];
+
+    const ptyApi: TerminalPtyApi = {
+      spawn: vi.fn((_req, onFrame): Promise<SpawnResponse> => {
+        return new Promise<SpawnResponse>((resolve) => {
+          pending.push({ resolve, onFrame });
+        });
+      }),
+      write: vi.fn(async () => undefined),
+      resize: vi.fn(async () => undefined),
+      kill: vi.fn(async () => undefined),
+    };
+
+    const mockTerm = createMockTerminal();
+    const manager = new TerminalSessionManager({
+      ptyApi,
+      createTerminal: () => mockTerm,
+    });
+
+    // Case 1: early DSR reply arrives before spawn resolves -> flushed in order on running.
+    const start1 = manager.ensureStarted('n-dsr', 'floor-ground', async () => ({
+      floorId: 'floor-ground',
+      cwd: 'D:\\Repo',
+    }));
+    await Promise.resolve();
+
+    pending[0]?.onFrame({
+      type: 'data',
+      bytes: new TextEncoder().encode('\x1b[6n'),
+    });
+    mockTerm.emitInput('\x1b[1;1R');
+    mockTerm.emitInput('echo hi\r');
+    expect(ptyApi.write).not.toHaveBeenCalled();
+
+    pending[0]?.resolve({
+      id: 'pty-dsr',
+      floorId: 'floor-ground',
+      backend: 'local',
+      pid: 301,
+      cols: 80,
+      rows: 24,
+    });
+    await start1;
+
+    expect(ptyApi.write).toHaveBeenNthCalledWith(1, 'pty-dsr', '\x1b[1;1R');
+    expect(ptyApi.write).toHaveBeenNthCalledWith(2, 'pty-dsr', 'echo hi\r');
+
+    // Case 2: restart clears queued input from stale spawn.
+    const mockTerm2 = createMockTerminal();
+    const ptyApi2: TerminalPtyApi = {
+      spawn: vi.fn(
+        (): Promise<SpawnResponse> =>
+          new Promise<SpawnResponse>((resolve) => {
+            pending.push({ resolve, onFrame: () => undefined });
+          }),
+      ),
+      write: vi.fn(async () => undefined),
+      resize: vi.fn(async () => undefined),
+      kill: vi.fn(async () => undefined),
+    };
+    const manager2 = new TerminalSessionManager({
+      ptyApi: ptyApi2,
+      createTerminal: () => mockTerm2,
+    });
+    const staleStart = manager2.ensureStarted('n-r', 'floor-ground', async () => ({
+      floorId: 'floor-ground',
+      cwd: 'D:\\Repo',
+    }));
+    await Promise.resolve();
+    mockTerm2.emitInput('stale-dsr');
+
+    const freshRestart = manager2.restartWithRequest(
+      'n-r',
+      'floor-ground',
+      async () => ({
+        floorId: 'floor-ground',
+        cwd: 'D:\\Repo',
+      }),
+    );
+    await Promise.resolve();
+    mockTerm2.emitInput('fresh-dsr');
+
+    pending[1]?.resolve({
+      id: 'pty-stale-dsr',
+      floorId: 'floor-ground',
+      backend: 'local',
+      pid: 302,
+      cols: 80,
+      rows: 24,
+    });
+    pending[2]?.resolve({
+      id: 'pty-fresh-dsr',
+      floorId: 'floor-ground',
+      backend: 'local',
+      pid: 303,
+      cols: 80,
+      rows: 24,
+    });
+    await Promise.all([staleStart, freshRestart]);
+
+    expect(ptyApi2.write).toHaveBeenCalledTimes(1);
+    expect(ptyApi2.write).toHaveBeenCalledWith('pty-fresh-dsr', 'fresh-dsr');
+
+    // Case 3: destroySession discards queued input before spawn resolves.
+    const mockTerm3 = createMockTerminal();
+    const ptyApi3: TerminalPtyApi = {
+      spawn: vi.fn(
+        (): Promise<SpawnResponse> =>
+          new Promise<SpawnResponse>((resolve) => {
+            pending.push({ resolve, onFrame: () => undefined });
+          }),
+      ),
+      write: vi.fn(async () => undefined),
+      resize: vi.fn(async () => undefined),
+      kill: vi.fn(async () => undefined),
+    };
+    const manager3 = new TerminalSessionManager({
+      ptyApi: ptyApi3,
+      createTerminal: () => mockTerm3,
+    });
+    const destroyedStart = manager3.ensureStarted(
+      'n-del',
+      'floor-ground',
+      async () => ({
+        floorId: 'floor-ground',
+        cwd: 'D:\\Repo',
+      }),
+    );
+    await Promise.resolve();
+    mockTerm3.emitInput('dropped-dsr');
+    manager3.destroySession('n-del');
+    pending[3]?.resolve({
+      id: 'pty-del',
+      floorId: 'floor-ground',
+      backend: 'local',
+      pid: 304,
+      cols: 80,
+      rows: 24,
+    });
+    await destroyedStart;
+    expect(ptyApi3.write).not.toHaveBeenCalled();
+    expect(ptyApi3.kill).toHaveBeenCalledWith('pty-del');
+  });
 });
