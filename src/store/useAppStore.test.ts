@@ -1,9 +1,71 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from './useAppStore';
+import { WORKSPACE_SCHEMA_VERSION, type Workspace } from '../types/workspace';
+import * as workspaceClient from '../lib/workspaceClient';
+import * as floorsClient from '../lib/floorsClient';
+
+vi.mock('../lib/workspaceClient', () => ({
+  pickProjectRoot: vi.fn(),
+  openWorkspace: vi.fn(),
+  loadWorkspace: vi.fn(),
+  saveWorkspace: vi.fn(),
+}));
+
+vi.mock('../lib/floorsClient', async () => {
+  const actual = await vi.importActual<typeof import('../lib/floorsClient')>(
+    './../lib/floorsClient',
+  );
+  return {
+    ...actual,
+    listFloors: vi.fn(),
+    createFloor: vi.fn(),
+    removeFloor: vi.fn(),
+    pruneFloors: vi.fn(),
+  };
+});
+
+const mockedSave = vi.mocked(workspaceClient.saveWorkspace);
+const mockedListFloors = vi.mocked(floorsClient.listFloors);
+const mockedCreateFloor = vi.mocked(floorsClient.createFloor);
+const mockedRemoveFloor = vi.mocked(floorsClient.removeFloor);
+
+function makeWorkspace(): Workspace {
+  return {
+    schemaVersion: WORKSPACE_SCHEMA_VERSION,
+    id: 'ws-1',
+    name: 'maestrinho',
+    projectRoot: 'D:\\Projetos\\Repo',
+    activeFloorId: 'floor-ground',
+    createdAt: '2026-12-23T00:00:00Z',
+    updatedAt: '2026-12-23T00:00:00Z',
+    floors: [
+      {
+        id: 'floor-ground',
+        name: 'Ground Floor',
+        kind: 'ground',
+        workdir: '.',
+        branch: 'main',
+        camera: { x: 0, y: 0, zoom: 1 },
+        nodes: [],
+        edges: [],
+      },
+    ],
+  };
+}
 
 describe('useAppStore', () => {
   beforeEach(() => {
-    useAppStore.setState({ appName: 'maestrinho', isReady: true });
+    vi.clearAllMocks();
+    useAppStore.setState({
+      appName: 'maestrinho',
+      isReady: true,
+      workspace: null,
+      worktrees: [],
+      isBusy: false,
+      error: null,
+      createFloorOpen: false,
+      pendingRemoveFloorId: null,
+    });
   });
 
   it('expoe estado inicial padrao', () => {
@@ -17,5 +79,131 @@ describe('useAppStore', () => {
     useAppStore.getState().setReady(false);
 
     expect(useAppStore.getState().isReady).toBe(false);
+  });
+
+  it('desfaz worktree sem force quando saveWorkspace falha apos createFloor', async () => {
+    const ws = makeWorkspace();
+    useAppStore.setState({ workspace: ws, createFloorOpen: true });
+    mockedCreateFloor.mockResolvedValueOnce({
+      worktree: {
+        path: 'D:\\Projetos\\Repo\\.worktrees\\feat-auth',
+        head: 'abc',
+        branch: 'feat/auth',
+        detached: false,
+        bare: false,
+        locked: false,
+        lockReason: null,
+        prunable: false,
+        prunableReason: null,
+        isMain: false,
+      },
+      copiedEnv: false,
+    });
+    mockedSave.mockRejectedValueOnce({
+      code: 'io',
+      message: 'arquivo somente leitura',
+    });
+    mockedRemoveFloor.mockResolvedValueOnce({ details: [] });
+    mockedListFloors.mockResolvedValueOnce([]);
+
+    const ok = await useAppStore.getState().createNewFloor({
+      name: 'Auth',
+      branch: 'feat/auth',
+      copyEnv: false,
+    });
+
+    expect(ok).toBe(false);
+    expect(mockedRemoveFloor).toHaveBeenCalledWith({
+      projectRoot: ws.projectRoot,
+      floorId: 'floor-auth',
+      worktreePath: '.worktrees/feat-auth',
+      force: false,
+    });
+    expect(useAppStore.getState().workspace?.floors).toHaveLength(1);
+    expect(useAppStore.getState().error).toMatch(/desfeita/i);
+    expect(useAppStore.getState().error).toMatch(/arquivo somente leitura/);
+  });
+
+  it('avisa caminho remanescente e atualiza worktrees quando rollback de createFloor falha', async () => {
+    const ws = makeWorkspace();
+    useAppStore.setState({ workspace: ws, createFloorOpen: true });
+    mockedCreateFloor.mockResolvedValueOnce({
+      worktree: {
+        path: 'D:\\Projetos\\Repo\\.worktrees\\feat-env',
+        head: 'abc',
+        branch: 'feat/env',
+        detached: false,
+        bare: false,
+        locked: false,
+        lockReason: null,
+        prunable: false,
+        prunableReason: null,
+        isMain: false,
+      },
+      copiedEnv: true,
+    });
+    mockedSave.mockRejectedValueOnce({ code: 'io', message: 'disk locked' });
+    mockedRemoveFloor.mockRejectedValueOnce({
+      code: 'gitFailed',
+      message: 'contains untracked .env',
+    });
+    mockedListFloors.mockResolvedValueOnce([
+      {
+        path: 'D:/Projetos/Repo/.worktrees/feat-env',
+        head: 'abc',
+        branch: 'feat/env',
+        detached: false,
+        bare: false,
+        locked: false,
+        lockReason: null,
+        prunable: false,
+        prunableReason: null,
+        isMain: false,
+      },
+    ]);
+
+    const ok = await useAppStore.getState().createNewFloor({
+      name: 'Env',
+      branch: 'feat/env',
+      copyEnv: true,
+    });
+
+    expect(ok).toBe(false);
+    expect(mockedListFloors).toHaveBeenCalledWith(ws.projectRoot);
+    expect(useAppStore.getState().worktrees).toHaveLength(1);
+    expect(useAppStore.getState().error).toContain('.worktrees/feat-env');
+    expect(useAppStore.getState().error).toMatch(/permanece/i);
+  });
+
+  it('fecha dialogo, atualiza worktrees e avisa quando saveWorkspace falha apos removeFloor', async () => {
+    const ws = makeWorkspace();
+    ws.floors.push({
+      id: 'floor-auth',
+      name: 'Auth',
+      kind: 'worktree',
+      workdir: '.worktrees/feat-auth',
+      branch: 'feat/auth',
+      camera: { x: 0, y: 0, zoom: 1 },
+      nodes: [],
+      edges: [],
+    });
+    ws.activeFloorId = 'floor-auth';
+
+    useAppStore.setState({
+      workspace: ws,
+      pendingRemoveFloorId: 'floor-auth',
+    });
+    mockedRemoveFloor.mockResolvedValueOnce({ details: [] });
+    mockedSave.mockRejectedValueOnce({ code: 'io', message: 'permission denied' });
+    mockedListFloors.mockResolvedValueOnce([]);
+
+    const ok = await useAppStore.getState().confirmRemoveFloor('floor-auth', false);
+
+    expect(ok).toBe(false);
+    expect(mockedListFloors).toHaveBeenCalledWith(ws.projectRoot);
+    expect(useAppStore.getState().pendingRemoveFloorId).toBeNull();
+    expect(useAppStore.getState().workspace?.activeFloorId).toBe('floor-ground');
+    expect(useAppStore.getState().error).toMatch(/já foi removida do disco/i);
+    expect(useAppStore.getState().error).toMatch(/permission denied/);
   });
 });

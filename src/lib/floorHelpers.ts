@@ -56,7 +56,11 @@ export function resolveFloorCwd(projectRoot: string, workdir: string): string {
 }
 
 export function normalizePathForCompare(path: string): string {
-  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return path
+    .replace(/\\/g, '/')
+    .replace(/^\/\/\?\//, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
 }
 
 export type FloorWorktreeStatus =

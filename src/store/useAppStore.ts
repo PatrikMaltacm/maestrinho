@@ -166,6 +166,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const relativePath = buildWorktreeRelativePath(params.branch || params.name);
     set({ isBusy: true, error: null });
+    let createdBranch: string;
     try {
       const result = await createFloor({
         projectRoot: workspace.projectRoot,
@@ -174,41 +175,69 @@ export const useAppStore = create<AppState>((set, get) => ({
         baseRef: params.baseRef?.trim() || null,
         copyEnv: params.copyEnv,
       });
-
-      const newFloor: Floor = {
-        id: buildFloorId(
-          params.name,
-          workspace.floors.map((f) => f.id),
-        ),
-        name: params.name.trim(),
-        kind: 'worktree',
-        workdir: relativePath,
-        branch: result.worktree.branch ?? params.branch.trim(),
-        camera: createDefaultCamera(),
-        nodes: [],
-        edges: [],
-      };
-
-      const updated: Workspace = {
-        ...workspace,
-        activeFloorId: newFloor.id,
-        floors: [...workspace.floors, newFloor],
-        updatedAt: new Date().toISOString(),
-      };
-
-      await saveWorkspace(updated.projectRoot, updated);
-      const worktrees = await safeListWorktrees(updated.projectRoot);
-      set({
-        workspace: updated,
-        worktrees,
-        isBusy: false,
-        createFloorOpen: false,
-      });
-      return true;
+      createdBranch = result.worktree.branch ?? params.branch.trim();
     } catch (err) {
       set({ isBusy: false, error: formatErrorMessage(err) });
       return false;
     }
+
+    const newFloor: Floor = {
+      id: buildFloorId(
+        params.name,
+        workspace.floors.map((f) => f.id),
+      ),
+      name: params.name.trim(),
+      kind: 'worktree',
+      workdir: relativePath,
+      branch: createdBranch,
+      camera: createDefaultCamera(),
+      nodes: [],
+      edges: [],
+    };
+
+    const updated: Workspace = {
+      ...workspace,
+      activeFloorId: newFloor.id,
+      floors: [...workspace.floors, newFloor],
+      updatedAt: new Date().toISOString(),
+    };
+
+    try {
+      await saveWorkspace(updated.projectRoot, updated);
+    } catch (saveErr) {
+      const saveMessage = formatErrorMessage(saveErr);
+      try {
+        await removeFloor({
+          projectRoot: workspace.projectRoot,
+          floorId: newFloor.id,
+          worktreePath: relativePath,
+          force: false,
+        });
+        const worktrees = await safeListWorktrees(workspace.projectRoot);
+        set({
+          worktrees,
+          isBusy: false,
+          error: `Falha ao salvar workspace.json (${saveMessage}). A worktree recém-criada em ${relativePath} foi desfeita.`,
+        });
+      } catch (rollbackErr) {
+        const worktrees = await safeListWorktrees(workspace.projectRoot);
+        set({
+          worktrees,
+          isBusy: false,
+          error: `Falha ao salvar workspace.json (${saveMessage}) e não foi possível desfazer a criação (${formatErrorMessage(rollbackErr)}). A worktree permanece em ${relativePath}.`,
+        });
+      }
+      return false;
+    }
+
+    const worktrees = await safeListWorktrees(updated.projectRoot);
+    set({
+      workspace: updated,
+      worktrees,
+      isBusy: false,
+      createFloorOpen: false,
+    });
+    return true;
   },
 
   confirmRemoveFloor: async (floorId, force) => {
@@ -234,34 +263,47 @@ export const useAppStore = create<AppState>((set, get) => ({
         worktreePath: target.workdir,
         force,
       });
+    } catch (err) {
+      set({ isBusy: false, error: formatErrorMessage(err) });
+      return false;
+    }
 
-      const remaining = workspace.floors.filter((f) => f.id !== target.id);
-      const nextActiveId =
-        workspace.activeFloorId === target.id
-          ? (remaining.find((f) => f.kind === 'ground')?.id ??
-            remaining[0]?.id ??
-            GROUND_FLOOR_ID)
-          : workspace.activeFloorId;
+    const remaining = workspace.floors.filter((f) => f.id !== target.id);
+    const nextActiveId =
+      workspace.activeFloorId === target.id
+        ? (remaining.find((f) => f.kind === 'ground')?.id ??
+          remaining[0]?.id ??
+          GROUND_FLOOR_ID)
+        : workspace.activeFloorId;
 
-      const updated: Workspace = {
-        ...workspace,
-        activeFloorId: nextActiveId,
-        floors: remaining,
-        updatedAt: new Date().toISOString(),
-      };
+    const updated: Workspace = {
+      ...workspace,
+      activeFloorId: nextActiveId,
+      floors: remaining,
+      updatedAt: new Date().toISOString(),
+    };
 
+    try {
       await saveWorkspace(updated.projectRoot, updated);
+    } catch (saveErr) {
       const worktrees = await safeListWorktrees(updated.projectRoot);
       set({
         workspace: updated,
         worktrees,
         isBusy: false,
         pendingRemoveFloorId: null,
+        error: `A worktree "${target.workdir}" já foi removida do disco, mas workspace.json falhou ao salvar (${formatErrorMessage(saveErr)}).`,
       });
-      return true;
-    } catch (err) {
-      set({ isBusy: false, error: formatErrorMessage(err) });
       return false;
     }
+
+    const worktrees = await safeListWorktrees(updated.projectRoot);
+    set({
+      workspace: updated,
+      worktrees,
+      isBusy: false,
+      pendingRemoveFloorId: null,
+    });
+    return true;
   },
 }));
