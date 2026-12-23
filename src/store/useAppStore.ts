@@ -73,6 +73,7 @@ interface PendingSaveTarget {
 let pendingSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSaveTarget: PendingSaveTarget | null = null;
 let projectSwitchSeq = 0;
+let bootstrapInFlight: Promise<void> | null = null;
 const edgePulseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function clearEdgePulseTimer(edgeId: string): void {
@@ -294,6 +295,9 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ pendingRemoveFloorId: floorId, error: null }),
 
     bootstrapProjects: async () => {
+      if (bootstrapInFlight) {
+        return bootstrapInFlight;
+      }
       if (get().projectsBootstrapped) {
         return;
       }
@@ -302,36 +306,42 @@ export const useAppStore = create<AppState>((set, get) => {
         return;
       }
 
+      set({ projectsBootstrapped: true });
       const bootstrapSeq = projectSwitchSeq;
-      try {
-        const registry = await listProjects();
-        if (get().workspace !== null || bootstrapSeq !== projectSwitchSeq) {
+
+      const task = (async () => {
+        try {
+          const registry = await listProjects();
+          if (get().workspace !== null || bootstrapSeq !== projectSwitchSeq) {
+            set((state) => ({
+              projects: registry.projects,
+              activeProjectId: state.activeProjectId ?? registry.activeProjectId,
+            }));
+            return;
+          }
+
+          const initial =
+            registry.projects.find((p) => p.id === registry.activeProjectId) ??
+            registry.projects[0] ??
+            null;
+
           set({
             projects: registry.projects,
-            activeProjectId: registry.activeProjectId,
-            projectsBootstrapped: true,
+            activeProjectId: initial ? initial.id : registry.activeProjectId,
           });
-          return;
+
+          if (initial) {
+            await openProjectInternal(initial.projectRoot, initial.name);
+          }
+        } catch {
+          // Outside Tauri (standalone browser/tests) or when registry is unavailable, fail quietly without blocking startup.
         }
+      })().finally(() => {
+        bootstrapInFlight = null;
+      });
 
-        const initial =
-          registry.projects.find((p) => p.id === registry.activeProjectId) ??
-          registry.projects[0] ??
-          null;
-
-        set({
-          projects: registry.projects,
-          activeProjectId: initial ? initial.id : registry.activeProjectId,
-          projectsBootstrapped: true,
-        });
-
-        if (initial) {
-          await openProjectInternal(initial.projectRoot, initial.name);
-        }
-      } catch {
-        // Outside Tauri (standalone browser/tests) or when registry is unavailable, fail quietly without blocking startup.
-        set({ projectsBootstrapped: true });
-      }
+      bootstrapInFlight = task;
+      return task;
     },
 
     createProject: async ({ name, projectRoot }) => {
@@ -432,24 +442,46 @@ export const useAppStore = create<AppState>((set, get) => {
 
     removeProject: async (projectId) => {
       const wasActive = get().activeProjectId === projectId;
-      if (wasActive) {
-        cancelPendingWorkspaceSave();
-      }
       const seq = wasActive ? ++projectSwitchSeq : projectSwitchSeq;
 
       try {
         const registry = await removeProjectClient(projectId);
         if (!wasActive) {
-          set({
-            projects: registry.projects,
-            activeProjectId: registry.activeProjectId,
+          set((state) => {
+            if (seq !== projectSwitchSeq) {
+              const currentStillExists =
+                state.activeProjectId !== null &&
+                registry.projects.some((p) => p.id === state.activeProjectId);
+              return {
+                projects: registry.projects,
+                activeProjectId: currentStillExists
+                  ? state.activeProjectId
+                  : registry.activeProjectId,
+              };
+            }
+            return {
+              projects: registry.projects,
+              activeProjectId: registry.activeProjectId,
+            };
           });
           return;
         }
         if (seq !== projectSwitchSeq) {
+          set((state) => {
+            const currentStillExists =
+              state.activeProjectId !== null &&
+              registry.projects.some((p) => p.id === state.activeProjectId);
+            return {
+              projects: registry.projects,
+              activeProjectId: currentStillExists
+                ? state.activeProjectId
+                : registry.activeProjectId,
+            };
+          });
           return;
         }
 
+        cancelPendingWorkspaceSave();
         terminalSessions.destroyAll();
         clearAllEdgePulseTimers();
         set({

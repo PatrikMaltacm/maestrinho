@@ -640,4 +640,119 @@ describe('useAppStore', () => {
     expect(useAppStore.getState().activeProjectId).toBe('proj-b');
     expect(useAppStore.getState().workspace?.id).toBe('ws-b');
   });
+
+  it('bootstrapProjects e idempotente quando disparado duas vezes em paralelo (StrictMode)', async () => {
+    const ws = makeWorkspace();
+    const deferredList: {
+      resolve?: (reg: projectsClient.ProjectRegistry) => void;
+    } = {};
+    mockedListProjects.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          deferredList.resolve = resolve;
+        }),
+    );
+    mockedOpen.mockResolvedValueOnce(ws);
+    mockedListFloors.mockResolvedValueOnce([]);
+
+    const call1 = useAppStore.getState().bootstrapProjects();
+    const call2 = useAppStore.getState().bootstrapProjects();
+
+    deferredList.resolve?.({
+      schemaVersion: 1,
+      activeProjectId: 'proj-1',
+      projects: [
+        {
+          id: 'proj-1',
+          name: ws.name,
+          projectRoot: ws.projectRoot,
+          lastOpenedAt: '2026-12-23T00:00:00Z',
+        },
+      ],
+    });
+    await Promise.all([call1, call2]);
+
+    expect(mockedListProjects).toHaveBeenCalledTimes(1);
+    expect(mockedOpen).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().workspace?.id).toBe(ws.id);
+    expect(useAppStore.getState().activeProjectId).toBe('proj-1');
+  });
+
+  it('removeProject de projeto inativo nao sobrescreve activeProjectId apos selectProject concorrente', async () => {
+    const wsA: Workspace = {
+      ...makeWorkspace(),
+      id: 'ws-a',
+      name: 'Alpha',
+      projectRoot: 'D:\\Projetos\\Alpha',
+    };
+    const wsC: Workspace = {
+      ...makeWorkspace(),
+      id: 'ws-c',
+      name: 'Gamma',
+      projectRoot: 'D:\\Projetos\\Gamma',
+    };
+    const projA = {
+      id: 'proj-a',
+      name: 'Alpha',
+      projectRoot: wsA.projectRoot,
+      lastOpenedAt: '2026-12-23T00:00:00Z',
+    };
+    const projB = {
+      id: 'proj-b',
+      name: 'Beta',
+      projectRoot: 'D:\\Projetos\\Beta',
+      lastOpenedAt: '2026-12-23T00:01:00Z',
+    };
+    const projC = {
+      id: 'proj-c',
+      name: 'Gamma',
+      projectRoot: wsC.projectRoot,
+      lastOpenedAt: '2026-12-23T00:02:00Z',
+    };
+
+    useAppStore.setState({
+      projectsBootstrapped: true,
+      projects: [projA, projB, projC],
+      activeProjectId: 'proj-a',
+      workspace: wsA,
+    });
+
+    const deferredRemove: {
+      resolve?: (reg: projectsClient.ProjectRegistry) => void;
+    } = {};
+    mockedRemoveProject.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          deferredRemove.resolve = resolve;
+        }),
+    );
+    mockedOpen.mockResolvedValueOnce(wsC);
+    mockedListFloors.mockResolvedValueOnce([]);
+    mockedSetActiveProject.mockResolvedValueOnce({
+      schemaVersion: 1,
+      activeProjectId: 'proj-c',
+      projects: [projA, projB, projC],
+    });
+
+    // Inicia remoção de proj-b (inativo) enquanto proj-a está ativo.
+    const removePromise = useAppStore.getState().removeProject('proj-b');
+    // Antes do remove resolver, usuário troca para proj-c.
+    await useAppStore.getState().selectProject('proj-c');
+    expect(useAppStore.getState().activeProjectId).toBe('proj-c');
+
+    // Backend responde com activeProjectId antigo ('proj-a').
+    deferredRemove.resolve?.({
+      schemaVersion: 1,
+      activeProjectId: 'proj-a',
+      projects: [projA, projC],
+    });
+    await removePromise;
+
+    expect(useAppStore.getState().activeProjectId).toBe('proj-c');
+    expect(useAppStore.getState().workspace?.id).toBe('ws-c');
+    expect(useAppStore.getState().projects.map((p) => p.id)).toEqual([
+      'proj-a',
+      'proj-c',
+    ]);
+  });
 });
