@@ -3,6 +3,7 @@ name = "maestrinho"
 version = "0.1.0"
 description = "Orquestrador espacial de agentes e terminais"
 edition = "2021"
+default-run = "maestrinho"
 
 [lib]
 name = "maestrinho_lib"
