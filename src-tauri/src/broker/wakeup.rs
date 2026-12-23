@@ -293,7 +293,7 @@ pub fn format_wakeup_notice_with_sender(
     let summary = sanitize_single_line(&envelope.summary, max_summary_chars);
 
     format!(
-        "[maestrinho] Nova msg #{id} de {sender} ({msg_type}): {summary}. Leia com maestrinho read {id}."
+        "[maestrinho] Nova msg #{id} de {sender} ({msg_type}): {summary}. Leia com maestrinho-cli read {id}."
     )
 }
 
@@ -868,6 +868,7 @@ mod tests {
 
         let direct = format_wakeup_notice_with_sender(&env, Some("QA"), 120);
         assert!(direct.contains("de QA (node-qa)"));
+        assert!(direct.contains("maestrinho-cli read"));
         let fallback = format_wakeup_notice_with_sender(&env, Some("node-qa"), 120);
         assert!(fallback.contains("de @node-qa (task)"));
 
