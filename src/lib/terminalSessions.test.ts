@@ -171,4 +171,76 @@ describe('TerminalSessionManager', () => {
     await inflight;
     expect(ptyApi.kill).toHaveBeenCalledWith('pty-orphan');
   });
+
+  it('mata PTY stale e ignora onFrame antigo quando restartWithRequest concorre com spawn em voo', async () => {
+    type SpawnResponse = Awaited<ReturnType<TerminalPtyApi['spawn']>>;
+    const stale: {
+      resolve: ((value: SpawnResponse) => void) | null;
+      onFrame: ((frame: PtyFrame) => void) | null;
+    } = { resolve: null, onFrame: null };
+    let callIndex = 0;
+
+    const ptyApi: TerminalPtyApi = {
+      spawn: vi.fn((_req, onFrame): Promise<SpawnResponse> => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          stale.onFrame = onFrame;
+          return new Promise<SpawnResponse>((resolve) => {
+            stale.resolve = resolve;
+          });
+        }
+        return Promise.resolve({
+          id: 'pty-fresh',
+          floorId: 'floor-ground',
+          backend: 'local',
+          pid: 202,
+          cols: 80,
+          rows: 24,
+        });
+      }),
+      write: vi.fn(async () => undefined),
+      resize: vi.fn(async () => undefined),
+      kill: vi.fn(async () => undefined),
+    };
+
+    const mockTerm = createMockTerminal();
+    const manager = new TerminalSessionManager({
+      ptyApi,
+      createTerminal: () => mockTerm,
+    });
+
+    const firstStart = manager.ensureStarted('n-race', 'floor-ground', async () => ({
+      floorId: 'floor-ground',
+      cwd: 'D:\\Repo',
+    }));
+    await Promise.resolve();
+
+    await manager.restartWithRequest('n-race', 'floor-ground', async () => ({
+      floorId: 'floor-ground',
+      cwd: 'D:\\Repo',
+      args: ['login'],
+    }));
+    expect(manager.get('n-race')?.sessionId).toBe('pty-fresh');
+    expect(manager.get('n-race')?.status).toBe('running');
+
+    stale.resolve?.({
+      id: 'pty-stale',
+      floorId: 'floor-ground',
+      backend: 'local',
+      pid: 101,
+      cols: 80,
+      rows: 24,
+    });
+    await firstStart;
+
+    expect(ptyApi.kill).toHaveBeenCalledWith('pty-stale');
+    expect(manager.get('n-race')?.sessionId).toBe('pty-fresh');
+
+    // Old frame callback must not write bytes or overwrite running status.
+    mockTerm.terminal.write.mockClear();
+    stale.onFrame?.({ type: 'data', bytes: new Uint8Array([0x58]) });
+    stale.onFrame?.({ type: 'exit', event: { exitCode: 1, signal: null } });
+    expect(mockTerm.terminal.write).not.toHaveBeenCalled();
+    expect(manager.get('n-race')?.status).toBe('running');
+  });
 });

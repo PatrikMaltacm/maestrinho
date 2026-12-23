@@ -59,6 +59,7 @@ export interface TerminalSession {
   error: string | null;
   lastCols: number;
   lastRows: number;
+  spawnEpoch: number;
   webglDisabled: boolean;
   resizeTimer: ReturnType<typeof setTimeout> | null;
   dataDisposable: { dispose: () => void } | null;
@@ -170,6 +171,7 @@ export class TerminalSessionManager {
       error: null,
       lastCols: 0,
       lastRows: 0,
+      spawnEpoch: 0,
       webglDisabled: false,
       resizeTimer: null,
       dataDisposable: null,
@@ -219,16 +221,27 @@ export class TerminalSessionManager {
     await this.spawnIntoSession(session, buildRequest);
   }
 
+  private isCurrent(session: TerminalSession, epoch: number): boolean {
+    return (
+      this.sessions.get(session.nodeId) === session &&
+      session.spawnEpoch === epoch
+    );
+  }
+
   async restartWithRequest(
     nodeId: string,
     floorId: string,
     buildRequest: () => Promise<PtySpawnRequest>,
   ): Promise<void> {
     const session = this.getOrCreate(nodeId, floorId);
+    const epoch = ++session.spawnEpoch;
     if (session.sessionId) {
       const oldId = session.sessionId;
       session.sessionId = null;
       await this.ptyApi.kill(oldId).catch(() => undefined);
+    }
+    if (!this.isCurrent(session, epoch)) {
+      return;
     }
     this.clearResizeTimer(session);
     session.lastCols = 0;
@@ -240,6 +253,7 @@ export class TerminalSessionManager {
     session: TerminalSession,
     buildRequest: () => Promise<PtySpawnRequest>,
   ): Promise<void> {
+    const epoch = ++session.spawnEpoch;
     session.status = 'starting';
     session.error = null;
     session.exitCode = null;
@@ -247,12 +261,12 @@ export class TerminalSessionManager {
 
     try {
       const request = await buildRequest();
-      if (!this.sessions.has(session.nodeId)) {
+      if (!this.isCurrent(session, epoch)) {
         return;
       }
 
       const response = await this.ptyApi.spawn(request, (frame) => {
-        if (!this.sessions.has(session.nodeId)) {
+        if (!this.isCurrent(session, epoch)) {
           return;
         }
         if (frame.type === 'data') {
@@ -271,8 +285,8 @@ export class TerminalSessionManager {
         }
       });
 
-      if (!this.sessions.has(session.nodeId)) {
-        // Node was removed while spawn was in flight: kill immediately to avoid orphan PTYs.
+      if (!this.isCurrent(session, epoch)) {
+        // Node was removed or restarted while spawn was in flight: kill stale PTY immediately.
         void this.ptyApi.kill(response.id).catch(() => undefined);
         return;
       }
@@ -291,7 +305,7 @@ export class TerminalSessionManager {
         );
       }
     } catch (err) {
-      if (!this.sessions.has(session.nodeId)) {
+      if (!this.isCurrent(session, epoch)) {
         return;
       }
       session.status = 'error';
@@ -344,6 +358,7 @@ export class TerminalSessionManager {
       return;
     }
     this.sessions.delete(nodeId);
+    session.spawnEpoch += 1;
     this.clearResizeTimer(session);
     session.dataDisposable?.dispose();
     session.listeners.clear();

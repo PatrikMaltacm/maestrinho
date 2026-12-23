@@ -80,6 +80,7 @@ describe('TerminalNode', () => {
       error: null,
       lastCols: 80,
       lastRows: 24,
+      spawnEpoch: 0,
       webglDisabled: true,
       resizeTimer: null,
       dataDisposable: null,

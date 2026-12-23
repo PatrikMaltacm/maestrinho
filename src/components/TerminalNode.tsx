@@ -116,57 +116,65 @@ export function TerminalNode({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [node.id, floor.id, floorCwd, providerKind]);
 
-  // Manage WebGL LOD budget: activate only when visible, zoomed in enough, and within pool limit.
+  const disposeWebglAddon = () => {
+    if (webglAddonRef.current) {
+      try {
+        webglAddonRef.current.dispose();
+      } catch {
+        // Ignore disposal errors when WebGL context is already gone.
+      }
+      webglAddonRef.current = null;
+    }
+  };
+
+  // Release WebGL context only on unmount or when switching node IDs (prevents thrash on zoom/focus).
+  useEffect(() => {
+    const currentNodeId = node.id;
+    return () => {
+      disposeWebglAddon();
+      webglPool.release(currentNodeId);
+    };
+  }, [node.id]);
+
+  // Manage WebGL LOD budget: acquire/update priority without recreating an already-active addon.
   useEffect(() => {
     const session = terminalSessions.get(node.id);
-    if (!session) {
+    if (!session || session.webglDisabled) {
+      disposeWebglAddon();
+      webglPool.release(node.id);
       return;
     }
 
-    const disposeAddon = () => {
-      if (webglAddonRef.current) {
-        try {
-          webglAddonRef.current.dispose();
-        } catch {
-          // Ignore disposal errors when WebGL context is already gone.
-        }
-        webglAddonRef.current = null;
-      }
-    };
-
     const priority = focused ? 2 : isLifted || isDocked ? 1 : 0;
-    const shouldAcquire =
-      !session.webglDisabled &&
-      webglPool.acquire(node.id, {
-        isVisible,
-        zoom,
-        priority,
-        onRevoke: disposeAddon,
-      });
+    const acquired = webglPool.acquire(node.id, {
+      isVisible,
+      zoom,
+      priority,
+      onRevoke: disposeWebglAddon,
+    });
 
-    if (shouldAcquire && !webglAddonRef.current) {
+    if (!acquired) {
+      disposeWebglAddon();
+      webglPool.release(node.id);
+      return;
+    }
+
+    if (!webglAddonRef.current) {
       try {
         const addon = new WebglAddon();
         addon.onContextLoss(() => {
           session.webglDisabled = true;
           webglPool.notifyContextLoss(node.id);
-          disposeAddon();
+          disposeWebglAddon();
         });
         (session.terminal as Terminal).loadAddon(addon);
         webglAddonRef.current = addon;
       } catch {
         session.webglDisabled = true;
         webglPool.notifyContextLoss(node.id);
-        disposeAddon();
+        disposeWebglAddon();
       }
-    } else if (!shouldAcquire) {
-      disposeAddon();
     }
-
-    return () => {
-      disposeAddon();
-      webglPool.release(node.id);
-    };
   }, [node.id, isVisible, zoom, isLifted, isDocked, focused]);
 
   const handleStartAgyLogin = () => {
