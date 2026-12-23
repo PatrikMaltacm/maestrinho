@@ -20,6 +20,11 @@ function createMockTerminal() {
     write: vi.fn((data: string | Uint8Array) => {
       written.push(data);
     }),
+    resize: vi.fn((cols: number, rows: number) => {
+      terminal.cols = cols;
+      terminal.rows = rows;
+    }),
+    refresh: vi.fn(),
     focus: vi.fn(),
     onData: vi.fn((listener: (data: string) => void) => {
       dataListener = listener;
@@ -77,6 +82,12 @@ describe('TerminalSessionManager', () => {
       rows: 24,
     }));
 
+    expect(mockTerm.terminal.open).not.toHaveBeenCalled();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    manager.attach('node-1', 'floor-ground', container);
+    expect(mockTerm.terminal.open).toHaveBeenCalledTimes(1);
+
     expect(ptyApi.spawn).toHaveBeenCalledTimes(1);
     const bytes = new Uint8Array([0x6f, 0x6b]);
     capture.handler?.({ type: 'data', bytes });
@@ -88,14 +99,18 @@ describe('TerminalSessionManager', () => {
     // Invalid or unchanged sizes are ignored.
     manager.scheduleResize('node-1', 0, 24);
     manager.scheduleResize('node-1', 80, 24);
-    // Rapid resizes coalesce into a single IPC call.
+    // Rapid resizes coalesce into a single lockstep terminal + PTY resize call.
     manager.scheduleResize('node-1', 100, 30);
     manager.scheduleResize('node-1', 120, 40);
     expect(ptyApi.resize).not.toHaveBeenCalled();
+    expect(mockTerm.terminal.resize).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(RESIZE_DEBOUNCE_MS);
+    expect(mockTerm.terminal.resize).toHaveBeenCalledTimes(1);
+    expect(mockTerm.terminal.resize).toHaveBeenCalledWith(120, 40);
     expect(ptyApi.resize).toHaveBeenCalledTimes(1);
     expect(ptyApi.resize).toHaveBeenCalledWith('pty-1', 120, 40);
+    expect(mockTerm.terminal.refresh).toHaveBeenCalledWith(0, 39);
 
     // Simulating culling/Lift detach keeps PTY alive (kill not called).
     const session = manager.get('node-1');
@@ -107,6 +122,7 @@ describe('TerminalSessionManager', () => {
     expect(manager.get('node-1')?.status).toBe('exited');
 
     manager.destroyAll();
+    container.remove();
     expect(mockTerm.terminal.dispose).toHaveBeenCalledTimes(1);
   });
 

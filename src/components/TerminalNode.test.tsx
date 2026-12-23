@@ -59,7 +59,7 @@ const agyNode: CanvasNode = {
 describe('TerminalNode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.spyOn(terminalSessions, 'getOrCreate').mockImplementation((nodeId, floorId) => ({
+    const createMockSession = (nodeId: string, floorId: string) => ({
       nodeId,
       floorId,
       host: document.createElement('div'),
@@ -68,6 +68,8 @@ describe('TerminalNode', () => {
         rows: 24,
         open: vi.fn(),
         write: vi.fn(),
+        resize: vi.fn(),
+        refresh: vi.fn(),
         focus: vi.fn(),
         onData: vi.fn(() => ({ dispose: vi.fn() })),
         dispose: vi.fn(),
@@ -75,17 +77,25 @@ describe('TerminalNode', () => {
       },
       fitAddon: { fit: vi.fn(), dispose: vi.fn() },
       sessionId: 'pty-1',
-      status: 'running',
+      status: 'running' as const,
       exitCode: null,
       error: null,
       lastCols: 80,
       lastRows: 24,
       spawnEpoch: 0,
+      opened: true,
       webglDisabled: true,
       resizeTimer: null,
       dataDisposable: null,
-      listeners: new Set(),
-    }));
+      listeners: new Set<() => void>(),
+    });
+    vi.spyOn(terminalSessions, 'getOrCreate').mockImplementation(createMockSession);
+    vi.spyOn(terminalSessions, 'attach').mockImplementation((nodeId, floorId, container) => {
+      const session = createMockSession(nodeId, floorId);
+      container.appendChild(session.host);
+      return session;
+    });
+    vi.spyOn(terminalSessions, 'applyResize').mockImplementation(() => undefined);
     vi.spyOn(terminalSessions, 'get').mockReturnValue(undefined);
     vi.spyOn(terminalSessions, 'subscribe').mockReturnValue(() => undefined);
     vi.spyOn(terminalSessions, 'ensureStarted').mockResolvedValue(undefined);

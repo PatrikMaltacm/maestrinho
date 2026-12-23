@@ -14,6 +14,7 @@ import {
   terminalSessions,
   type TerminalSnapshot,
 } from '../lib/terminalSessions';
+import { computeTerminalDimensions } from '../lib/terminalSizing';
 import { webglPool } from '../lib/webglPool';
 import type { CanvasNode, Floor } from '../types/workspace';
 import { AgyStatusBadge } from './AgyStatusBadge';
@@ -49,6 +50,7 @@ export function TerminalNode({
 }: TerminalNodeProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const webglAddonRef = useRef<WebglAddon | null>(null);
+  const lastSizePxRef = useRef<{ width: number; height: number } | null>(null);
   const [focused, setFocused] = useState(false);
   const [snapshot, setSnapshot] = useState<TerminalSnapshot>({
     status: 'idle',
@@ -98,25 +100,40 @@ export function TerminalNode({
     }
   })();
 
+  const measureInitialSize = () => {
+    const container = containerRef.current;
+    const dims = container ? computeTerminalDimensions(container) : null;
+    if (dims) {
+      return dims;
+    }
+    const existing = terminalSessions.get(node.id);
+    if (existing && existing.terminal.cols > 0 && existing.terminal.rows > 0) {
+      return { cols: existing.terminal.cols, rows: existing.terminal.rows };
+    }
+    return { cols: 80, rows: 24 };
+  };
+
   const buildLaunchRequest = async () => {
     const spec = await resolveProviderLaunch(providerId, floorCwd);
+    const size = measureInitialSize();
     return toPtySpawnRequest(spec, floor.id, {
       nodeId: node.id,
       roleId: node.roleId ?? null,
       projectRoot,
-      cols: 80,
-      rows: 24,
+      cols: size.cols,
+      rows: size.rows,
     });
   };
 
   const buildLoginRequest = async () => {
     const spec = await resolveProviderLogin(providerId, floorCwd);
+    const size = measureInitialSize();
     return toPtySpawnRequest(spec, floor.id, {
       nodeId: node.id,
       roleId: node.roleId ?? null,
       projectRoot,
-      cols: 80,
-      rows: 24,
+      cols: size.cols,
+      rows: size.rows,
     });
   };
 
@@ -127,29 +144,35 @@ export function TerminalNode({
       return;
     }
 
-    const session = terminalSessions.getOrCreate(node.id, floor.id);
-    container.appendChild(session.host);
-
+    const session = terminalSessions.attach(node.id, floor.id, container);
     const unsubscribe = terminalSessions.subscribe(node.id, setSnapshot);
-    const fitAndSchedule = () => {
-      try {
-        session.fitAddon.fit();
-        terminalSessions.scheduleResize(
-          node.id,
-          session.terminal.cols,
-          session.terminal.rows,
-        );
-      } catch {
-        // Hidden/zero-sized container in initial layout or tests.
+
+    const syncDimensions = (immediate: boolean) => {
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      if (width <= 0 || height <= 0) {
+        return;
       }
+      const prev = lastSizePxRef.current;
+      if (!immediate && prev && prev.width === width && prev.height === height) {
+        return;
+      }
+      lastSizePxRef.current = { width, height };
+      const dims = computeTerminalDimensions(container);
+      if (!dims) {
+        return;
+      }
+      terminalSessions.applyResize(node.id, dims.cols, dims.rows, {
+        immediate,
+      });
     };
 
-    fitAndSchedule();
+    syncDimensions(true);
     void terminalSessions.ensureStarted(node.id, floor.id, buildLaunchRequest);
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(fitAndSchedule);
+      observer = new ResizeObserver(() => syncDimensions(false));
       observer.observe(container);
     }
 
@@ -160,6 +183,53 @@ export function TerminalNode({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [node.id, floor.id, floorCwd, providerKind, providerId]);
+
+  // Fit immediately after entering/leaving Lift or Dock overlays.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      if (width <= 0 || height <= 0) {
+        return;
+      }
+      lastSizePxRef.current = { width, height };
+      const dims = computeTerminalDimensions(container);
+      if (dims) {
+        terminalSessions.applyResize(node.id, dims.cols, dims.rows, {
+          immediate: true,
+        });
+      }
+      const addon = webglAddonRef.current as
+        | (WebglAddon & { clearTextureAtlas?: () => void })
+        | null;
+      addon?.clearTextureAtlas?.();
+      const session = terminalSessions.get(node.id);
+      if (session?.opened && session.terminal.rows > 0) {
+        try {
+          session.terminal.refresh(0, Math.max(0, session.terminal.rows - 1));
+        } catch {
+          // Ignore refresh errors while disposing.
+        }
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [node.id, isLifted, isDocked]);
+
+  // Refresh painted rows when canvas zoom changes without altering cols/rows.
+  useEffect(() => {
+    const session = terminalSessions.get(node.id);
+    if (session?.opened && session.terminal.rows > 0) {
+      try {
+        session.terminal.refresh(0, Math.max(0, session.terminal.rows - 1));
+      } catch {
+        // Ignore refresh errors while disposing.
+      }
+    }
+  }, [node.id, zoom]);
 
   const disposeWebglAddon = () => {
     if (webglAddonRef.current) {
@@ -181,19 +251,20 @@ export function TerminalNode({
     };
   }, [node.id]);
 
-  // Manage WebGL LOD budget: acquire/update priority without recreating an already-active addon.
+  // Use WebGL only in unscaled Lift mode (zoom 100%) to prevent WebView2 glyph atlas
+  // corruption under CSS `transform: scale(zoom)` on the spatial canvas.
   useEffect(() => {
     const session = terminalSessions.get(node.id);
-    if (!session || session.webglDisabled) {
+    if (!session || !session.opened || session.webglDisabled || !isLifted) {
       disposeWebglAddon();
       webglPool.release(node.id);
       return;
     }
 
-    const priority = focused ? 2 : isLifted || isDocked ? 1 : 0;
+    const priority = focused ? 2 : 1;
     const acquired = webglPool.acquire(node.id, {
       isVisible,
-      zoom,
+      zoom: 1,
       priority,
       onRevoke: disposeWebglAddon,
     });
@@ -220,7 +291,7 @@ export function TerminalNode({
         disposeWebglAddon();
       }
     }
-  }, [node.id, isVisible, zoom, isLifted, isDocked, focused]);
+  }, [node.id, isVisible, isLifted, focused]);
 
   const handleStartLogin = () => {
     void terminalSessions.restartWithRequest(

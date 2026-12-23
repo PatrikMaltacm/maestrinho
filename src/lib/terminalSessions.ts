@@ -9,8 +9,13 @@ import {
   type PtySpawnRequest,
   type PtySpawnResponse,
 } from './ptyClient';
+import {
+  TERMINAL_FONT_FAMILY,
+  TERMINAL_FONT_SIZE,
+  TERMINAL_LINE_HEIGHT,
+} from './terminalSizing';
 
-export const RESIZE_DEBOUNCE_MS = 100;
+export const RESIZE_DEBOUNCE_MS = 140;
 
 export type TerminalLifecycleState = 'idle' | 'starting' | 'running' | 'exited' | 'error';
 
@@ -26,6 +31,8 @@ export interface TerminalLike {
   rows: number;
   open: (parent: HTMLElement) => void;
   write: (data: string | Uint8Array) => void;
+  resize: (cols: number, rows: number) => void;
+  refresh: (start: number, end: number) => void;
   focus: () => void;
   onData: (listener: (data: string) => void) => { dispose: () => void };
   dispose: () => void;
@@ -60,6 +67,7 @@ export interface TerminalSession {
   lastCols: number;
   lastRows: number;
   spawnEpoch: number;
+  opened: boolean;
   webglDisabled: boolean;
   resizeTimer: ReturnType<typeof setTimeout> | null;
   dataDisposable: { dispose: () => void } | null;
@@ -79,8 +87,9 @@ function createDefaultTerminalPair(): {
 } {
   const terminal = new Terminal({
     cursorBlink: true,
-    fontSize: 13,
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    fontSize: TERMINAL_FONT_SIZE,
+    lineHeight: TERMINAL_LINE_HEIGHT,
+    fontFamily: TERMINAL_FONT_FAMILY,
     theme: {
       background: '#09090b',
       foreground: '#f4f4f5',
@@ -157,7 +166,6 @@ export class TerminalSessionManager {
     const host = document.createElement('div');
     host.className = 'h-full w-full overflow-hidden';
     const { terminal, fitAddon } = this.createTerminal();
-    terminal.open(host);
 
     const session: TerminalSession = {
       nodeId,
@@ -172,6 +180,7 @@ export class TerminalSessionManager {
       lastCols: 0,
       lastRows: 0,
       spawnEpoch: 0,
+      opened: false,
       webglDisabled: false,
       resizeTimer: null,
       dataDisposable: null,
@@ -187,6 +196,26 @@ export class TerminalSessionManager {
     });
 
     this.sessions.set(nodeId, session);
+    return session;
+  }
+
+  /**
+   * Attaches the persistent terminal host to a live DOM container and lazily calls
+   * `terminal.open()` only once connected so xterm.js measures valid metrics.
+   */
+  attach(
+    nodeId: string,
+    floorId: string,
+    container: HTMLElement,
+  ): TerminalSession {
+    const session = this.getOrCreate(nodeId, floorId);
+    if (session.host.parentElement !== container) {
+      container.appendChild(session.host);
+    }
+    if (!session.opened && session.host.isConnected) {
+      session.terminal.open(session.host);
+      session.opened = true;
+    }
     return session;
   }
 
@@ -323,35 +352,90 @@ export class TerminalSessionManager {
     return true;
   }
 
-  scheduleResize(nodeId: string, cols: number, rows: number): void {
+  /**
+   * Resizes both xterm.js and the backend PTY in lockstep to prevent ConPTY/TUI drift
+   * during continuous drag-resizes.
+   */
+  applyResize(
+    nodeId: string,
+    cols: number,
+    rows: number,
+    options?: { immediate?: boolean },
+  ): void {
     const session = this.sessions.get(nodeId);
     if (!session || cols <= 0 || rows <= 0) {
       return;
     }
     const safeCols = Math.floor(cols);
     const safeRows = Math.floor(rows);
-    if (safeCols === session.lastCols && safeRows === session.lastRows) {
+    const sameTerminal =
+      session.terminal.cols === safeCols && session.terminal.rows === safeRows;
+    const samePty =
+      safeCols === session.lastCols && safeRows === session.lastRows;
+    if (sameTerminal && samePty) {
       return;
     }
 
-    this.clearResizeTimer(session);
-    session.resizeTimer = setTimeout(() => {
-      session.resizeTimer = null;
+    const commit = () => {
       const current = this.sessions.get(nodeId);
-      if (
-        !current ||
-        !current.sessionId ||
-        current.status !== 'running' ||
-        (safeCols === current.lastCols && safeRows === current.lastRows)
-      ) {
+      if (!current) {
+        return;
+      }
+      if (current.opened && (current.terminal.cols !== safeCols || current.terminal.rows !== safeRows)) {
+        try {
+          current.terminal.resize(safeCols, safeRows);
+        } catch {
+          // Ignore transient resize errors while terminal is disposing.
+        }
+      }
+      if (!current.sessionId || current.status !== 'running') {
+        current.lastCols = safeCols;
+        current.lastRows = safeRows;
+        return;
+      }
+      if (safeCols === current.lastCols && safeRows === current.lastRows) {
+        if (current.opened) {
+          try {
+            current.terminal.refresh(0, Math.max(0, safeRows - 1));
+          } catch {
+            // Ignore refresh errors on closed terminal.
+          }
+        }
         return;
       }
       current.lastCols = safeCols;
       current.lastRows = safeRows;
-      void this.ptyApi.resize(current.sessionId, safeCols, safeRows).catch(() => {
-        // Ignore transient resize errors if the process just terminated.
-      });
+      void this.ptyApi
+        .resize(current.sessionId, safeCols, safeRows)
+        .then(() => {
+          const latest = this.sessions.get(nodeId);
+          if (latest && latest.opened && latest.terminal.rows > 0) {
+            try {
+              latest.terminal.refresh(0, Math.max(0, latest.terminal.rows - 1));
+            } catch {
+              // Ignore refresh errors on closed terminal.
+            }
+          }
+        })
+        .catch(() => {
+          // Ignore transient resize errors if the process just terminated.
+        });
+    };
+
+    this.clearResizeTimer(session);
+    if (options?.immediate) {
+      commit();
+      return;
+    }
+
+    session.resizeTimer = setTimeout(() => {
+      session.resizeTimer = null;
+      commit();
     }, this.resizeDebounceMs);
+  }
+
+  scheduleResize(nodeId: string, cols: number, rows: number): void {
+    this.applyResize(nodeId, cols, rows, { immediate: false });
   }
 
   private clearResizeTimer(session: TerminalSession): void {
