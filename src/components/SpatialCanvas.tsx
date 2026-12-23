@@ -330,11 +330,19 @@ export function SpatialCanvas({
       setCableDraft(null);
     };
 
+    const handleCancel = () => {
+      setCableDraft(null);
+    };
+
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleCancel);
+    window.addEventListener('blur', handleCancel);
     return () => {
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleCancel);
+      window.removeEventListener('blur', handleCancel);
     };
   }, [cableDraft, floor.camera, onAddCableEdge]);
 

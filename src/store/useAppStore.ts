@@ -53,6 +53,22 @@ interface PendingSaveTarget {
 
 let pendingSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSaveTarget: PendingSaveTarget | null = null;
+const edgePulseTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearEdgePulseTimer(edgeId: string): void {
+  const timer = edgePulseTimers.get(edgeId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    edgePulseTimers.delete(edgeId);
+  }
+}
+
+export function clearAllEdgePulseTimers(): void {
+  for (const timer of edgePulseTimers.values()) {
+    clearTimeout(timer);
+  }
+  edgePulseTimers.clear();
+}
 
 export function cancelPendingWorkspaceSave(): void {
   if (pendingSaveTimer !== null) {
@@ -60,6 +76,7 @@ export function cancelPendingWorkspaceSave(): void {
     pendingSaveTimer = null;
   }
   pendingSaveTarget = null;
+  clearAllEdgePulseTimers();
 }
 
 interface AppState {
@@ -209,6 +226,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (previous && previous.id !== workspace.id) {
         terminalSessions.destroyAll();
       }
+      clearAllEdgePulseTimers();
       const worktrees = await safeListWorktrees(workspace.projectRoot);
       set({
         workspace,
@@ -283,6 +301,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     cancelPendingWorkspaceSave();
+    clearAllEdgePulseTimers();
     const updated: Workspace = {
       ...workspace,
       activeFloorId: floorId,
@@ -421,6 +440,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => {
       const nextTraffic = { ...state.edgeTraffic };
       for (const edgeId of removedEdgeIds) {
+        clearEdgePulseTimer(edgeId);
         delete nextTraffic[edgeId];
       }
       return {
@@ -499,6 +519,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       ...floor,
       edges: floor.edges.filter((edge) => edge.id !== edgeId),
     }));
+    clearEdgePulseTimer(edgeId);
     set((state) => {
       const nextTraffic = { ...state.edgeTraffic };
       delete nextTraffic[edgeId];
@@ -587,6 +608,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
 
   pulseEdgeTraffic: (edgeId) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const originWorkspaceId = workspace.id;
+    const originFloorId = workspace.activeFloorId;
+
+    clearEdgePulseTimer(edgeId);
     set((state) => ({
       edgeTraffic: {
         ...state.edgeTraffic,
@@ -596,7 +625,17 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
       },
     }));
-    setTimeout(() => {
+
+    const timer = setTimeout(() => {
+      edgePulseTimers.delete(edgeId);
+      const latestWs = get().workspace;
+      if (
+        !latestWs ||
+        latestWs.id !== originWorkspaceId ||
+        latestWs.activeFloorId !== originFloorId
+      ) {
+        return;
+      }
       const current = get().edgeTraffic[edgeId];
       if (!current?.pulsing) {
         return;
@@ -611,6 +650,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
       }));
     }, 1500);
+    edgePulseTimers.set(edgeId, timer);
   },
 
   setLiftedNode: (nodeId) =>
@@ -770,8 +810,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const clearingFocus =
       workspace.activeFloorId === target.id
-        ? { liftedNodeId: null, dockedNodeId: null }
+        ? {
+            liftedNodeId: null,
+            dockedNodeId: null,
+            selectedEdgeId: null,
+            edgeTraffic: {},
+          }
         : {};
+    if (workspace.activeFloorId === target.id) {
+      clearAllEdgePulseTimers();
+    }
 
     try {
       await saveWorkspace(updated.projectRoot, updated);
