@@ -1,0 +1,122 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  PTY_FRAME_DATA,
+  PTY_FRAME_EXIT,
+  decodePtyFrame,
+  isPtyError,
+  ptyKill,
+  ptyResize,
+  ptySpawn,
+  ptyWrite,
+  type PtyFrame,
+  type PtySpawnResponse,
+} from './ptyClient';
+
+const mockChannelInstances: Array<{
+  onmessage: ((payload: ArrayBuffer) => void) | null;
+}> = [];
+
+vi.mock('@tauri-apps/api/core', () => {
+  class MockChannel<T> {
+    onmessage: ((payload: T) => void) | null = null;
+    constructor() {
+      mockChannelInstances.push(
+        this as unknown as {
+          onmessage: ((payload: ArrayBuffer) => void) | null;
+        },
+      );
+    }
+  }
+
+  return {
+    Channel: MockChannel,
+    invoke: vi.fn(),
+  };
+});
+
+const mockedInvoke = vi.mocked(invoke);
+
+function toArrayBuffer(bytes: number[]): ArrayBuffer {
+  return new Uint8Array(bytes).buffer;
+}
+
+describe('ptyClient', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockChannelInstances.length = 0;
+  });
+
+  it('decodifica frames binarios raw de dados e exit sem corromper bytes UTF-8', () => {
+    const rawUtf8 = new TextEncoder().encode('café');
+    const dataBuf = toArrayBuffer([PTY_FRAME_DATA, ...rawUtf8]);
+    const decodedData = decodePtyFrame(dataBuf);
+    expect(decodedData?.type).toBe('data');
+    if (decodedData?.type === 'data') {
+      expect(new TextDecoder().decode(decodedData.bytes)).toBe('café');
+    }
+
+    const exitJson = new TextEncoder().encode(
+      JSON.stringify({ exitCode: 0, signal: null }),
+    );
+    const exitBuf = toArrayBuffer([PTY_FRAME_EXIT, ...exitJson]);
+    expect(decodePtyFrame(exitBuf)).toEqual({
+      type: 'exit',
+      event: { exitCode: 0, signal: null },
+    });
+
+    expect(decodePtyFrame(new ArrayBuffer(0))).toBeNull();
+    expect(decodePtyFrame(toArrayBuffer([0xff, 0x01]))).toBeNull();
+  });
+
+  it('reconhece apenas erros estruturados PtyError', () => {
+    expect(isPtyError({ code: 'invalidSize', message: '0x0' })).toBe(true);
+    expect(isPtyError({ code: 'other', message: 'nope' })).toBe(false);
+    expect(isPtyError(null)).toBe(false);
+  });
+
+  it('conecta Channel dedicado em ptySpawn e encaminha write/resize/kill', async () => {
+    const spawnResponse: PtySpawnResponse = {
+      id: 'pty-1',
+      floorId: 'floor-ground',
+      backend: 'local',
+      pid: 1234,
+      cols: 80,
+      rows: 24,
+    };
+    mockedInvoke.mockResolvedValueOnce(spawnResponse);
+
+    const received: PtyFrame[] = [];
+    const result = await ptySpawn(
+      { floorId: 'floor-ground', cwd: 'D:\\Projetos\\Teste' },
+      (frame) => received.push(frame),
+    );
+    expect(result).toEqual(spawnResponse);
+    expect(mockChannelInstances).toHaveLength(1);
+
+    mockChannelInstances[0]?.onmessage?.(
+      toArrayBuffer([PTY_FRAME_DATA, 0x6f, 0x6b]),
+    );
+    expect(received).toHaveLength(1);
+    expect(received[0]?.type).toBe('data');
+
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await ptyWrite('pty-1', 'echo ok\r');
+    expect(mockedInvoke).toHaveBeenLastCalledWith('pty_write', {
+      id: 'pty-1',
+      data: 'echo ok\r',
+    });
+
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await ptyResize('pty-1', 120, 40);
+    expect(mockedInvoke).toHaveBeenLastCalledWith('pty_resize', {
+      id: 'pty-1',
+      cols: 120,
+      rows: 40,
+    });
+
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await ptyKill('pty-1');
+    expect(mockedInvoke).toHaveBeenLastCalledWith('pty_kill', { id: 'pty-1' });
+  });
+});
