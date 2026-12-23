@@ -1,7 +1,10 @@
 pub mod commands;
 pub mod contracts;
 pub mod persistence;
+pub mod providers;
 pub mod pty;
+
+use std::sync::Arc;
 
 use tauri::Manager;
 
@@ -16,6 +19,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(pty::PtyManager::default())
+        .manage(Arc::new(providers::ProviderRegistry::default_system()))
         .invoke_handler(tauri::generate_handler![
             health_check,
             commands::workspace_open,
@@ -24,7 +28,11 @@ pub fn run() {
             commands::pty_spawn,
             commands::pty_write,
             commands::pty_resize,
-            commands::pty_kill
+            commands::pty_kill,
+            commands::providers_list,
+            commands::provider_check_status,
+            commands::provider_resolve_launch,
+            commands::provider_resolve_login
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
