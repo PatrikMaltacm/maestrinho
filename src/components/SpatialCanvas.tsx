@@ -40,6 +40,7 @@ interface SpatialCanvasProps {
   onDismissError: () => void;
   onCameraChange: (camera: CameraState) => void;
   onAddNode: (node: CanvasNode) => void;
+  onCreateNote?: (suggestedNode: CanvasNode) => void;
   onMoveNode: (nodeId: string, x: number, y: number) => void;
   onResizeNode: (nodeId: string, width: number, height: number) => void;
   onRemoveNode: (nodeId: string) => void;
@@ -131,6 +132,7 @@ export function SpatialCanvas({
   onDismissError,
   onCameraChange,
   onAddNode,
+  onCreateNote,
   onMoveNode,
   onResizeNode,
   onRemoveNode,
@@ -289,10 +291,10 @@ export function SpatialCanvas({
         return;
       }
 
-      // Let terminals scroll their own buffer when wheel occurs without Ctrl/Meta.
+      // Let terminals and markdown notes scroll their own buffer when wheel occurs without Ctrl/Meta.
       if (
         event.target instanceof HTMLElement &&
-        event.target.closest('[data-terminal-input="true"]')
+        event.target.closest('[data-terminal-input="true"], [data-note-input="true"]')
       ) {
         return;
       }
@@ -487,16 +489,19 @@ export function SpatialCanvas({
           </button>
           <button
             type="button"
-            onClick={() =>
-              onAddNode(
-                createPlaceholderNode(
-                  'note',
-                  floor.camera,
-                  viewport,
-                  floor.nodes.length,
-                ),
-              )
-            }
+            onClick={() => {
+              const suggested = createPlaceholderNode(
+                'note',
+                floor.camera,
+                viewport,
+                floor.nodes.length,
+              );
+              if (onCreateNote) {
+                onCreateNote(suggested);
+              } else {
+                onAddNode(suggested);
+              }
+            }}
             className="rounded border border-zinc-700 bg-zinc-950/70 px-2 py-0.5 text-[11px] text-zinc-200 transition hover:border-amber-500/60 hover:text-amber-300 focus:outline-none focus:ring-1 focus:ring-amber-500/50"
           >
             + Nota
