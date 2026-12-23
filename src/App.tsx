@@ -1,9 +1,13 @@
+import { useEffect } from 'react';
 import { ActiveFloorStage } from './components/ActiveFloorStage';
 import { CreateFloorModal } from './components/CreateFloorModal';
 import { EmptyWorkspaceView } from './components/EmptyWorkspaceView';
 import { FloorsBar } from './components/FloorsBar';
 import { RemoveFloorDialog } from './components/RemoveFloorDialog';
-import { useAppStore } from './store/useAppStore';
+import {
+  cancelPendingWorkspaceSave,
+  useAppStore,
+} from './store/useAppStore';
 
 export default function App() {
   const appName = useAppStore((state) => state.appName);
@@ -23,6 +27,8 @@ export default function App() {
   const requestRemoveFloor = useAppStore((state) => state.requestRemoveFloor);
   const createNewFloor = useAppStore((state) => state.createNewFloor);
   const confirmRemoveFloor = useAppStore((state) => state.confirmRemoveFloor);
+
+  useEffect(() => () => cancelPendingWorkspaceSave(), []);
 
   if (!workspace) {
     return (

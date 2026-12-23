@@ -1,5 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useAppStore } from './useAppStore';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  WORKSPACE_SAVE_DEBOUNCE_MS,
+  cancelPendingWorkspaceSave,
+  useAppStore,
+} from './useAppStore';
 import { WORKSPACE_SCHEMA_VERSION, type Workspace } from '../types/workspace';
 import * as workspaceClient from '../lib/workspaceClient';
 import * as floorsClient from '../lib/floorsClient';
@@ -24,6 +28,7 @@ vi.mock('../lib/floorsClient', async () => {
   };
 });
 
+const mockedOpen = vi.mocked(workspaceClient.openWorkspace);
 const mockedSave = vi.mocked(workspaceClient.saveWorkspace);
 const mockedListFloors = vi.mocked(floorsClient.listFloors);
 const mockedCreateFloor = vi.mocked(floorsClient.createFloor);
@@ -56,6 +61,7 @@ function makeWorkspace(): Workspace {
 describe('useAppStore', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    cancelPendingWorkspaceSave();
     useAppStore.setState({
       appName: 'maestrinho',
       isReady: true,
@@ -65,7 +71,14 @@ describe('useAppStore', () => {
       error: null,
       createFloorOpen: false,
       pendingRemoveFloorId: null,
+      liftedNodeId: null,
+      dockedNodeId: null,
     });
+  });
+
+  afterEach(() => {
+    cancelPendingWorkspaceSave();
+    vi.useRealTimers();
   });
 
   it('expoe estado inicial padrao', () => {
@@ -205,5 +218,79 @@ describe('useAppStore', () => {
     expect(useAppStore.getState().workspace?.activeFloorId).toBe('floor-ground');
     expect(useAppStore.getState().error).toMatch(/já foi removida do disco/i);
     expect(useAppStore.getState().error).toMatch(/permission denied/);
+  });
+
+  it('persiste camera/nos com debounce e cancela timer ao trocar de projeto', async () => {
+    vi.useFakeTimers();
+    const wsA = makeWorkspace();
+    const wsB: Workspace = {
+      ...makeWorkspace(),
+      id: 'ws-b',
+      name: 'outro',
+      projectRoot: 'D:\\Projetos\\Outro',
+    };
+    mockedSave.mockResolvedValue(undefined);
+    mockedOpen.mockResolvedValueOnce(wsB);
+    mockedListFloors.mockResolvedValueOnce([]);
+
+    useAppStore.setState({ workspace: wsA });
+    useAppStore.getState().addCanvasNode({
+      id: 'n1',
+      title: 'Term',
+      kind: 'terminal',
+      x: 10,
+      y: 20,
+      width: 400,
+      height: 300,
+      provider: null,
+      contentRef: null,
+      metadata: {},
+    });
+    useAppStore.getState().moveCanvasNode('n1', 50, 60);
+    useAppStore.getState().resizeCanvasNode('n1', 10, 10);
+    expect(mockedSave).not.toHaveBeenCalled();
+
+    const movedNode = useAppStore.getState().workspace?.floors[0]?.nodes[0];
+    expect(movedNode?.x).toBe(50);
+    expect(movedNode?.width).toBe(180);
+
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
+    expect(mockedSave).toHaveBeenCalledTimes(1);
+    expect(mockedSave).toHaveBeenCalledWith(wsA.projectRoot, expect.any(Object));
+
+    // Agendar novo save em wsA e trocar para wsB antes do debounce disparar
+    mockedSave.mockClear();
+    useAppStore.getState().setActiveFloorCamera({ x: 99, y: 11, zoom: 1.2 });
+    await useAppStore.getState().openProjectByPath(wsB.projectRoot);
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS * 2);
+    expect(mockedSave).not.toHaveBeenCalled();
+  });
+
+  it('gerencia Lift, Dock e limpeza ao remover no conectado', () => {
+    const ws = makeWorkspace();
+    ws.floors[0]?.nodes.push({
+      id: 'n1',
+      title: 'Term',
+      kind: 'terminal',
+      x: 0,
+      y: 0,
+      width: 300,
+      height: 200,
+      provider: null,
+      contentRef: null,
+      metadata: {},
+    });
+    useAppStore.setState({ workspace: ws });
+
+    useAppStore.getState().toggleLiftNode('n1');
+    expect(useAppStore.getState().liftedNodeId).toBe('n1');
+
+    useAppStore.getState().setDockedNode('n1');
+    expect(useAppStore.getState().liftedNodeId).toBeNull();
+    expect(useAppStore.getState().dockedNodeId).toBe('n1');
+
+    useAppStore.getState().removeCanvasNode('n1');
+    expect(useAppStore.getState().dockedNodeId).toBeNull();
+    expect(useAppStore.getState().workspace?.floors[0]?.nodes).toHaveLength(0);
   });
 });

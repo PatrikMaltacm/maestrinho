@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { clampNodeSize } from '../lib/canvasMath';
 import {
   buildFloorId,
   buildWorktreeRelativePath,
@@ -19,15 +20,34 @@ import {
 import {
   createDefaultCamera,
   type CameraState,
+  type CanvasNode,
   type Floor,
   type Workspace,
 } from '../types/workspace';
+
+export const WORKSPACE_SAVE_DEBOUNCE_MS = 400;
 
 export interface CreateFloorParams {
   name: string;
   branch: string;
   baseRef?: string;
   copyEnv: boolean;
+}
+
+interface PendingSaveTarget {
+  workspaceId: string;
+  projectRoot: string;
+}
+
+let pendingSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSaveTarget: PendingSaveTarget | null = null;
+
+export function cancelPendingWorkspaceSave(): void {
+  if (pendingSaveTimer !== null) {
+    clearTimeout(pendingSaveTimer);
+    pendingSaveTimer = null;
+  }
+  pendingSaveTarget = null;
 }
 
 interface AppState {
@@ -39,6 +59,8 @@ interface AppState {
   error: string | null;
   createFloorOpen: boolean;
   pendingRemoveFloorId: string | null;
+  liftedNodeId: string | null;
+  dockedNodeId: string | null;
 
   setReady: (ready: boolean) => void;
   clearError: () => void;
@@ -50,6 +72,14 @@ interface AppState {
   refreshWorktrees: () => Promise<void>;
   selectFloor: (floorId: string) => Promise<void>;
   updateFloorCamera: (floorId: string, camera: CameraState) => void;
+  setActiveFloorCamera: (camera: CameraState) => void;
+  addCanvasNode: (node: CanvasNode) => void;
+  moveCanvasNode: (nodeId: string, x: number, y: number) => void;
+  resizeCanvasNode: (nodeId: string, width: number, height: number) => void;
+  removeCanvasNode: (nodeId: string) => void;
+  setLiftedNode: (nodeId: string | null) => void;
+  setDockedNode: (nodeId: string | null) => void;
+  toggleLiftNode: (nodeId: string) => void;
   createNewFloor: (params: CreateFloorParams) => Promise<boolean>;
   confirmRemoveFloor: (floorId: string, force: boolean) => Promise<boolean>;
 }
@@ -63,6 +93,50 @@ async function safeListWorktrees(projectRoot: string): Promise<WorktreeInfo[]> {
   }
 }
 
+function scheduleDebouncedSave(get: () => AppState, target: PendingSaveTarget): void {
+  cancelPendingWorkspaceSave();
+  pendingSaveTarget = target;
+  pendingSaveTimer = setTimeout(() => {
+    const scheduled = pendingSaveTarget;
+    pendingSaveTimer = null;
+    pendingSaveTarget = null;
+    if (!scheduled) {
+      return;
+    }
+
+    const current = get().workspace;
+    // Never flush a debounced write onto a different workspace after switching projects.
+    if (
+      !current ||
+      current.id !== scheduled.workspaceId ||
+      current.projectRoot !== scheduled.projectRoot
+    ) {
+      return;
+    }
+
+    void saveWorkspace(current.projectRoot, current).catch((err: unknown) => {
+      const latest = get().workspace;
+      if (latest && latest.id === scheduled.workspaceId) {
+        useAppStore.setState({ error: formatErrorMessage(err) });
+      }
+    });
+  }, WORKSPACE_SAVE_DEBOUNCE_MS);
+}
+
+function mapActiveFloor(
+  workspace: Workspace,
+  updater: (floor: Floor) => Floor,
+): Workspace {
+  const floors = workspace.floors.map((floor) =>
+    floor.id === workspace.activeFloorId ? updater(floor) : floor,
+  );
+  return {
+    ...workspace,
+    floors,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   appName: 'maestrinho',
   isReady: true,
@@ -72,6 +146,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   error: null,
   createFloorOpen: false,
   pendingRemoveFloorId: null,
+  liftedNodeId: null,
+  dockedNodeId: null,
 
   setReady: (ready) => set({ isReady: ready }),
   clearError: () => set({ error: null }),
@@ -92,6 +168,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openProjectByPath: async (projectRoot) => {
+    cancelPendingWorkspaceSave();
     set({ isBusy: true, error: null });
     try {
       const workspace = await openWorkspace(projectRoot);
@@ -102,6 +179,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         isBusy: false,
         createFloorOpen: false,
         pendingRemoveFloorId: null,
+        liftedNodeId: null,
+        dockedNodeId: null,
       });
     } catch (err) {
       set({ isBusy: false, error: formatErrorMessage(err) });
@@ -126,12 +205,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
 
+    cancelPendingWorkspaceSave();
     const updated: Workspace = {
       ...workspace,
       activeFloorId: floorId,
       updatedAt: new Date().toISOString(),
     };
-    set({ workspace: updated, error: null });
+    set({
+      workspace: updated,
+      error: null,
+      liftedNodeId: null,
+      dockedNodeId: null,
+    });
 
     try {
       await saveWorkspace(updated.projectRoot, updated);
@@ -149,14 +234,136 @@ export const useAppStore = create<AppState>((set, get) => ({
     const floors = workspace.floors.map((floor) =>
       floor.id === floorId ? { ...floor, camera } : floor,
     );
-    set({
-      workspace: {
-        ...workspace,
-        floors,
-        updatedAt: new Date().toISOString(),
-      },
+    const updated: Workspace = {
+      ...workspace,
+      floors,
+      updatedAt: new Date().toISOString(),
+    };
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
     });
   },
+
+  setActiveFloorCamera: (camera) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      camera,
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  addCanvasNode: (node) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      nodes: [...floor.nodes, node],
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  moveCanvasNode: (nodeId, x, y) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      nodes: floor.nodes.map((node) =>
+        node.id === nodeId ? { ...node, x, y } : node,
+      ),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  resizeCanvasNode: (nodeId, width, height) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const clamped = clampNodeSize(width, height);
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      nodes: floor.nodes.map((node) =>
+        node.id === nodeId
+          ? { ...node, width: clamped.width, height: clamped.height }
+          : node,
+      ),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  removeCanvasNode: (nodeId) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      nodes: floor.nodes.filter((node) => node.id !== nodeId),
+      edges: floor.edges.filter(
+        (edge) => edge.sourceNodeId !== nodeId && edge.targetNodeId !== nodeId,
+      ),
+    }));
+    set((state) => ({
+      workspace: updated,
+      liftedNodeId: state.liftedNodeId === nodeId ? null : state.liftedNodeId,
+      dockedNodeId: state.dockedNodeId === nodeId ? null : state.dockedNodeId,
+    }));
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  setLiftedNode: (nodeId) =>
+    set((state) => ({
+      liftedNodeId: nodeId,
+      dockedNodeId:
+        nodeId && state.dockedNodeId === nodeId ? null : state.dockedNodeId,
+    })),
+
+  setDockedNode: (nodeId) =>
+    set((state) => ({
+      dockedNodeId: nodeId,
+      liftedNodeId:
+        nodeId && state.liftedNodeId === nodeId ? null : state.liftedNodeId,
+    })),
+
+  toggleLiftNode: (nodeId) =>
+    set((state) => {
+      if (state.liftedNodeId === nodeId) {
+        return { liftedNodeId: null };
+      }
+      return {
+        liftedNodeId: nodeId,
+        dockedNodeId: state.dockedNodeId === nodeId ? null : state.dockedNodeId,
+      };
+    }),
 
   createNewFloor: async (params) => {
     const workspace = get().workspace;
@@ -164,6 +371,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return false;
     }
 
+    cancelPendingWorkspaceSave();
     const relativePath = buildWorktreeRelativePath(params.branch || params.name);
     set({ isBusy: true, error: null });
     let createdBranch: string;
@@ -236,6 +444,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       worktrees,
       isBusy: false,
       createFloorOpen: false,
+      liftedNodeId: null,
+      dockedNodeId: null,
     });
     return true;
   },
@@ -255,6 +465,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return false;
     }
 
+    cancelPendingWorkspaceSave();
     set({ isBusy: true, error: null });
     try {
       await removeFloor({
@@ -283,6 +494,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       updatedAt: new Date().toISOString(),
     };
 
+    const clearingFocus =
+      workspace.activeFloorId === target.id
+        ? { liftedNodeId: null, dockedNodeId: null }
+        : {};
+
     try {
       await saveWorkspace(updated.projectRoot, updated);
     } catch (saveErr) {
@@ -292,6 +508,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         worktrees,
         isBusy: false,
         pendingRemoveFloorId: null,
+        ...clearingFocus,
         error: `A worktree "${target.workdir}" já foi removida do disco, mas workspace.json falhou ao salvar (${formatErrorMessage(saveErr)}).`,
       });
       return false;
@@ -303,6 +520,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       worktrees,
       isBusy: false,
       pendingRemoveFloorId: null,
+      ...clearingFocus,
     });
     return true;
   },
