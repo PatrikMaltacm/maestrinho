@@ -19,7 +19,6 @@ import {
 import type { EdgeTraffic } from '../lib/cableGraph';
 import { resolveFloorCwd } from '../lib/floorHelpers';
 import {
-  BUILTIN_PROVIDERS,
   type ProviderDescriptor,
   type ProviderInfo,
 } from '../lib/providersClient';
@@ -31,6 +30,7 @@ import {
   CanvasNodeCard,
   type NodeContentRenderer,
 } from './CanvasNodeCard';
+import { CreateTerminalModal } from './CreateTerminalModal';
 import { IconTooltip } from './IconTooltip';
 import {
   AgyIcon,
@@ -64,6 +64,10 @@ interface SpatialCanvasProps {
   onCreateNote?: (suggestedNode: CanvasNode) => void;
   onMoveNode: (nodeId: string, x: number, y: number) => void;
   onResizeNode: (nodeId: string, width: number, height: number) => void;
+  onRenameNode?: (
+    nodeId: string,
+    title: string,
+  ) => { ok: boolean; error?: string } | void;
   onRemoveNode: (nodeId: string) => void;
   onAddCableEdge?: (sourceNodeId: string, targetNodeId: string) => void;
   onRemoveCableEdge?: (edgeId: string) => void;
@@ -96,6 +100,7 @@ function createPlaceholderNode(
   viewport: ViewportSize,
   existingCount: number,
   descriptor?: ProviderDescriptor,
+  customTitle?: string,
 ): CanvasNode {
   const center = screenToWorld(
     { x: viewport.width / 2, y: viewport.height / 2 },
@@ -107,9 +112,10 @@ function createPlaceholderNode(
   const idSlug = descriptor?.id ?? kind;
   const id = `node-${idSlug}-${Date.now()}-${existingCount}`;
   const title =
-    kind === 'note'
+    customTitle ??
+    (kind === 'note'
       ? `Nota ${existingCount + 1}`
-      : `${descriptor?.shortLabel ?? 'Shell'} ${existingCount + 1}`;
+      : `${descriptor?.shortLabel ?? 'Shell'} ${existingCount + 1}`);
   const provider =
     kind === 'note' || !descriptor
       ? null
@@ -157,6 +163,7 @@ export function SpatialCanvas({
   onCreateNote,
   onMoveNode,
   onResizeNode,
+  onRenameNode,
   onRemoveNode,
   onAddCableEdge,
   onRemoveCableEdge,
@@ -174,6 +181,9 @@ export function SpatialCanvas({
   });
   const [spacePressed, setSpacePressed] = useState(false);
   const [cableDraft, setCableDraft] = useState<CableDraft | null>(null);
+  const [createTerminalProviderId, setCreateTerminalProviderId] = useState<
+    string | null
+  >(null);
 
   const panState = useRef<{
     pointerId: number;
@@ -532,6 +542,7 @@ export function SpatialCanvas({
                   renderContent={renderNodeContent}
                   onMove={onMoveNode}
                   onResize={onResizeNode}
+                  onRename={onRenameNode}
                   onToggleLift={onToggleLiftNode}
                   onToggleDock={handleToggleDock}
                   onRemove={onRemoveNode}
@@ -572,18 +583,7 @@ export function SpatialCanvas({
           <IconTooltip label="Novo terminal agy" side="bottom">
             <button
               type="button"
-              onClick={() => {
-                const agyDesc = BUILTIN_PROVIDERS.find((p) => p.id === 'agy');
-                onAddNode(
-                  createPlaceholderNode(
-                    'agent',
-                    floor.camera,
-                    viewport,
-                    floor.nodes.length,
-                    agyDesc,
-                  ),
-                );
-              }}
+              onClick={() => setCreateTerminalProviderId('agy')}
               aria-label="Novo terminal agy"
               title="Novo terminal agy"
               className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/[0.08] hover:text-zinc-50 focus:outline-none focus:ring-1 focus:ring-white/20"
@@ -594,18 +594,7 @@ export function SpatialCanvas({
           <IconTooltip label="Novo terminal Shell" side="bottom">
             <button
               type="button"
-              onClick={() => {
-                const shellDesc = BUILTIN_PROVIDERS.find((p) => p.id === 'shell');
-                onAddNode(
-                  createPlaceholderNode(
-                    'terminal',
-                    floor.camera,
-                    viewport,
-                    floor.nodes.length,
-                    shellDesc,
-                  ),
-                );
-              }}
+              onClick={() => setCreateTerminalProviderId('shell')}
               aria-label="Novo terminal Shell"
               title="Novo terminal Shell"
               className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/[0.08] hover:text-zinc-50 focus:outline-none focus:ring-1 focus:ring-white/20"
@@ -618,15 +607,7 @@ export function SpatialCanvas({
             loading={providersLoading}
             onRefreshProviders={onRefreshProviders}
             onSelectProvider={(descriptor) =>
-              onAddNode(
-                createPlaceholderNode(
-                  descriptor.nodeKind,
-                  floor.camera,
-                  viewport,
-                  floor.nodes.length,
-                  descriptor,
-                ),
-              )
+              setCreateTerminalProviderId(descriptor.id)
             }
           />
           <IconTooltip label="Nova nota Markdown" side="bottom">
@@ -792,6 +773,7 @@ export function SpatialCanvas({
                 renderContent={renderNodeContent}
                 onMove={onMoveNode}
                 onResize={onResizeNode}
+                onRename={onRenameNode}
                 onToggleLift={onToggleLiftNode}
                 onToggleDock={handleToggleDock}
                 onRemove={onRemoveNode}
@@ -815,11 +797,36 @@ export function SpatialCanvas({
             renderContent={renderNodeContent}
             onMove={onMoveNode}
             onResize={onResizeNode}
+            onRename={onRenameNode}
             onToggleLift={onToggleLiftNode}
             onToggleDock={handleToggleDock}
             onRemove={onRemoveNode}
           />
         </aside>
+      )}
+
+      {createTerminalProviderId !== null && (
+        <CreateTerminalModal
+          initialProviderId={createTerminalProviderId}
+          floorRoot={activeCwd}
+          providers={providers}
+          providersLoading={providersLoading}
+          existingNodeCount={floor.nodes.length}
+          onCancel={() => setCreateTerminalProviderId(null)}
+          onSubmit={(descriptor, title) => {
+            onAddNode(
+              createPlaceholderNode(
+                descriptor.nodeKind,
+                floor.camera,
+                viewport,
+                floor.nodes.length,
+                descriptor,
+                title,
+              ),
+            );
+            setCreateTerminalProviderId(null);
+          }}
+        />
       )}
     </div>
   );

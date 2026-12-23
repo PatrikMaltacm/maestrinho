@@ -755,4 +755,76 @@ describe('useAppStore', () => {
       'proj-c',
     ]);
   });
+
+  it('renomeia no do Floor ativo com validacao e save debounced', async () => {
+    vi.useFakeTimers();
+    const ws = makeWorkspace();
+    ws.floors[0]?.nodes.push({
+      id: 'n1',
+      title: 'agy 1',
+      kind: 'agent',
+      x: 10,
+      y: 20,
+      width: 400,
+      height: 300,
+      provider: null,
+      contentRef: null,
+      metadata: {},
+    });
+    mockedSave.mockResolvedValue(undefined);
+
+    // Sem workspace aberto
+    expect(useAppStore.getState().renameCanvasNode('n1', 'Dev').ok).toBe(false);
+
+    useAppStore.setState({ workspace: ws });
+
+    // Rejeições de validação não alteram estado nem agendam save
+    expect(useAppStore.getState().renameCanvasNode('n1', '   ').ok).toBe(false);
+    expect(useAppStore.getState().renameCanvasNode('n1', 'Dev\u00001').ok).toBe(
+      false,
+    );
+    expect(useAppStore.getState().renameCanvasNode('n1', 'Dev\nQA').ok).toBe(
+      false,
+    );
+    expect(
+      useAppStore.getState().renameCanvasNode('n1', 'x'.repeat(81)).ok,
+    ).toBe(false);
+    expect(
+      useAppStore.getState().renameCanvasNode('nao-existe', 'QA').ok,
+    ).toBe(false);
+    expect(useAppStore.getState().workspace?.floors[0]?.nodes[0]?.title).toBe(
+      'agy 1',
+    );
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
+    expect(mockedSave).not.toHaveBeenCalled();
+
+    // Mesmo título (após trim) é no-op sem agendar save
+    expect(useAppStore.getState().renameCanvasNode('n1', '  agy 1  ').ok).toBe(
+      true,
+    );
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
+    expect(mockedSave).not.toHaveBeenCalled();
+
+    // Renomeação válida com acentos e espaço
+    const result = useAppStore
+      .getState()
+      .renameCanvasNode('n1', '  Revisor Técnico  ');
+    expect(result).toEqual({ ok: true });
+    expect(useAppStore.getState().workspace?.floors[0]?.nodes[0]?.title).toBe(
+      'Revisor Técnico',
+    );
+    expect(mockedSave).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
+    expect(mockedSave).toHaveBeenCalledTimes(1);
+    expect(mockedSave).toHaveBeenCalledWith(
+      ws.projectRoot,
+      expect.objectContaining({
+        floors: [
+          expect.objectContaining({
+            nodes: [expect.objectContaining({ id: 'n1', title: 'Revisor Técnico' })],
+          }),
+        ],
+      }),
+    );
+  });
 });

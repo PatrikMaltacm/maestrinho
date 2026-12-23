@@ -254,14 +254,35 @@ describe('SpatialCanvas', () => {
     expect(screen.queryByTestId('provider-menu-popover')).not.toBeInTheDocument();
     expect(props.onSetLiftedNode).not.toHaveBeenCalled();
 
-    // Reabre e seleciona Claude Code
+    // Reabre e seleciona Claude Code -> abre modal Novo Terminal pre-selecionado
     fireEvent.click(screen.getByTestId('provider-menu-trigger'));
     fireEvent.click(screen.getByTestId('provider-menu-item-claude'));
+
+    expect(screen.queryByTestId('provider-menu-popover')).not.toBeInTheDocument();
+    expect(screen.getByTestId('create-terminal-modal')).toBeInTheDocument();
+    expect(
+      screen.getByTestId('terminal-modal-provider-claude'),
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    // Escape fecha o modal sem fechar o modo Lift
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(
+      screen.queryByTestId('create-terminal-modal'),
+    ).not.toBeInTheDocument();
+    expect(props.onSetLiftedNode).not.toHaveBeenCalled();
+
+    // Reabre via menu, renomeia e confirma criacao
+    fireEvent.click(screen.getByTestId('provider-menu-trigger'));
+    fireEvent.click(screen.getByTestId('provider-menu-item-claude'));
+    fireEvent.change(screen.getByTestId('terminal-modal-name-input'), {
+      target: { value: 'Revisor Claude' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Criar' }));
 
     expect(props.onAddNode).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: 'agent',
-        title: expect.stringContaining('Claude'),
+        title: 'Revisor Claude',
         provider: expect.objectContaining({
           kind: 'claudeCode',
           label: 'Claude Code',
@@ -271,6 +292,55 @@ describe('SpatialCanvas', () => {
         }),
       }),
     );
-    expect(screen.queryByTestId('provider-menu-popover')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('create-terminal-modal'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('abre modal Novo Terminal pelos botoes rapidos da barra e permite renomear no inline', () => {
+    const onRenameNode = vi.fn(() => ({ ok: true }));
+    const { props } = renderCanvas({ onRenameNode });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Novo terminal agy' }));
+    expect(screen.getByTestId('terminal-modal-provider-agy')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    fireEvent.change(screen.getByTestId('terminal-modal-name-input'), {
+      target: { value: 'Dev' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Criar' }));
+    expect(props.onAddNode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'agent',
+        title: 'Dev',
+        metadata: expect.objectContaining({ providerId: 'agy' }),
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Novo terminal Shell' }));
+    expect(screen.getByTestId('terminal-modal-provider-shell')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Criar' }));
+    expect(props.onAddNode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'terminal',
+        title: 'Shell 3',
+        metadata: expect.objectContaining({ providerId: 'shell' }),
+      }),
+    );
+
+    // Renomear inline no card sem acionar Lift
+    fireEvent.click(screen.getByTestId('canvas-node-rename-btn-n-visible'));
+    const renameInput = screen.getByTestId(
+      'canvas-node-rename-input-n-visible',
+    );
+    fireEvent.change(renameInput, { target: { value: 'QA Terminal' } });
+    fireEvent.keyDown(renameInput, { key: 'Enter' });
+
+    expect(onRenameNode).toHaveBeenCalledWith('n-visible', 'QA Terminal');
+    expect(props.onToggleLiftNode).not.toHaveBeenCalled();
   });
 });

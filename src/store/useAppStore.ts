@@ -11,6 +11,7 @@ import {
   type EdgeTraffic,
 } from '../lib/cableGraph';
 import { clampNodeSize } from '../lib/canvasMath';
+import { validateNodeTitle } from '../lib/canvasNodeHelpers';
 import {
   buildFloorId,
   buildWorktreeRelativePath,
@@ -141,6 +142,10 @@ interface AppState {
   updateFloorCamera: (floorId: string, camera: CameraState) => void;
   setActiveFloorCamera: (camera: CameraState) => void;
   addCanvasNode: (node: CanvasNode) => void;
+  renameCanvasNode: (
+    nodeId: string,
+    title: string,
+  ) => { ok: boolean; error?: string };
   moveCanvasNode: (nodeId: string, x: number, y: number) => void;
   resizeCanvasNode: (nodeId: string, width: number, height: number) => void;
   removeCanvasNode: (nodeId: string) => void;
@@ -668,6 +673,39 @@ export const useAppStore = create<AppState>((set, get) => {
       workspaceId: updated.id,
       projectRoot: updated.projectRoot,
     });
+  },
+
+  renameCanvasNode: (nodeId, title) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return { ok: false, error: 'Nenhum workspace aberto.' };
+    }
+    const validation = validateNodeTitle(title);
+    if (!validation.ok) {
+      return { ok: false, error: validation.error };
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    const target = activeFloor?.nodes.find((node) => node.id === nodeId);
+    if (!activeFloor || !target) {
+      return { ok: false, error: 'Nó não encontrado no Floor ativo.' };
+    }
+    if (target.title === validation.title) {
+      return { ok: true };
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      nodes: floor.nodes.map((node) =>
+        node.id === nodeId ? { ...node, title: validation.title } : node,
+      ),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+    return { ok: true };
   },
 
   moveCanvasNode: (nodeId, x, y) => {
