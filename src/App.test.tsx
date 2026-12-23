@@ -235,7 +235,7 @@ describe('App — seleção de projeto e Floors Lite', () => {
         'D:\\Projetos\\Café\\.worktrees\\feat-auth',
       );
     });
-    expect(screen.getByText('câmera: (0, 0) @ 1x')).toBeInTheDocument();
+    expect(screen.getByTestId('canvas-zoom-label')).toHaveTextContent('100%');
     expect(screen.getByText('nós: 0')).toBeInTheDocument();
 
     // Alternar para Ground Floor e confirmar que câmera/nós foram preservados
@@ -245,7 +245,7 @@ describe('App — seleção de projeto e Floors Lite', () => {
         'D:\\Projetos\\Café',
       );
     });
-    expect(screen.getByText('câmera: (42, -10) @ 1.5x')).toBeInTheDocument();
+    expect(screen.getByTestId('canvas-zoom-label')).toHaveTextContent('150%');
     expect(screen.getByText('nós: 1')).toBeInTheDocument();
 
     // Remover Floor Auth exige confirmação explícita

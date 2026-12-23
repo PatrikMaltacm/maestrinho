@@ -1,0 +1,257 @@
+import type { ReactNode } from 'react';
+import { useRef } from 'react';
+import type { CanvasNode } from '../types/workspace';
+
+export interface NodeRenderContext {
+  isVisible: boolean;
+  isLifted: boolean;
+  isDocked: boolean;
+}
+
+export type NodeContentRenderer = (
+  node: CanvasNode,
+  context: NodeRenderContext,
+) => ReactNode;
+
+interface CanvasNodeCardProps {
+  node: CanvasNode;
+  zoom: number;
+  isVisible: boolean;
+  mode: 'canvas' | 'lifted' | 'docked';
+  renderContent?: NodeContentRenderer;
+  onMove: (nodeId: string, x: number, y: number) => void;
+  onResize: (nodeId: string, width: number, height: number) => void;
+  onToggleLift: (nodeId: string) => void;
+  onToggleDock: (nodeId: string) => void;
+  onRemove: (nodeId: string) => void;
+}
+
+const KIND_STYLE: Record<CanvasNode['kind'], string> = {
+  agent: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
+  terminal: 'border-sky-500/30 bg-sky-500/10 text-sky-300',
+  note: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
+};
+
+function DefaultNodeContent({ node }: { node: CanvasNode }) {
+  return (
+    <div className="flex h-full flex-col justify-between p-3 text-xs text-zinc-400">
+      <div className="space-y-1">
+        <div className="font-mono text-[11px] text-zinc-500">
+          {node.kind === 'note'
+            ? (node.contentRef ?? 'Nota Markdown (slot #17)')
+            : (node.provider?.label ?? 'Sessão de terminal (slot #16)')}
+        </div>
+        <p className="text-[11px] text-zinc-500">
+          Duplo clique no cabeçalho para modo Lift.
+        </p>
+      </div>
+      <div className="font-mono text-[10px] text-zinc-600">
+        {Math.round(node.width)} × {Math.round(node.height)}
+      </div>
+    </div>
+  );
+}
+
+export function CanvasNodeCard({
+  node,
+  zoom,
+  isVisible,
+  mode,
+  renderContent,
+  onMove,
+  onResize,
+  onToggleLift,
+  onToggleDock,
+  onRemove,
+}: CanvasNodeCardProps) {
+  const dragState = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+
+  const resizeState = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    originW: number;
+    originH: number;
+  } | null>(null);
+
+  const isCanvas = mode === 'canvas';
+  const isLifted = mode === 'lifted';
+  const isDocked = mode === 'docked';
+  const effectiveVisible = isVisible || isLifted || isDocked;
+
+  const containerClass = isCanvas
+    ? 'absolute top-0 left-0 flex flex-col overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/95 shadow-xl shadow-black/40'
+    : 'flex h-full w-full flex-col overflow-hidden rounded-xl border border-emerald-500/40 bg-zinc-900 shadow-2xl';
+
+  const containerStyle = isCanvas
+    ? {
+        width: node.width,
+        height: node.height,
+        transform: `translate3d(${node.x}px, ${node.y}px, 0)`,
+      }
+    : undefined;
+
+  return (
+    <article
+      data-testid={`canvas-node-${node.id}`}
+      data-node-id={node.id}
+      data-culled={effectiveVisible ? 'false' : 'true'}
+      style={containerStyle}
+      className={containerClass}
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      <header
+        data-testid={`canvas-node-header-${node.id}`}
+        onDoubleClick={() => onToggleLift(node.id)}
+        onPointerDown={(event) => {
+          if (!isCanvas || event.button !== 0) {
+            return;
+          }
+          if ((event.target as HTMLElement).closest('button')) {
+            return;
+          }
+          event.stopPropagation();
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+          dragState.current = {
+            pointerId: event.pointerId,
+            startClientX: event.clientX,
+            startClientY: event.clientY,
+            originX: node.x,
+            originY: node.y,
+          };
+        }}
+        onPointerMove={(event) => {
+          const drag = dragState.current;
+          if (!drag || drag.pointerId !== event.pointerId) {
+            return;
+          }
+          const safeZoom = zoom > 0 ? zoom : 1;
+          const dx = (event.clientX - drag.startClientX) / safeZoom;
+          const dy = (event.clientY - drag.startClientY) / safeZoom;
+          onMove(node.id, drag.originX + dx, drag.originY + dy);
+        }}
+        onPointerUp={(event) => {
+          if (dragState.current?.pointerId === event.pointerId) {
+            dragState.current = null;
+            event.currentTarget.releasePointerCapture?.(event.pointerId);
+          }
+        }}
+        onPointerCancel={() => {
+          dragState.current = null;
+        }}
+        className={`flex h-9 shrink-0 select-none items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950/70 px-2.5 ${
+          isCanvas ? 'cursor-grab active:cursor-grabbing' : ''
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${KIND_STYLE[node.kind]}`}
+          >
+            {node.kind}
+          </span>
+          <span className="truncate text-xs font-medium text-zinc-100">
+            {node.title}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onToggleLift(node.id)}
+            aria-label={isLifted ? `Restaurar ${node.title}` : `Focar ${node.title}`}
+            title={isLifted ? 'Voltar ao canvas (Esc)' : 'Modo Lift'}
+            className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-emerald-500/60"
+          >
+            {isLifted ? 'Restaurar' : 'Lift'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleDock(node.id)}
+            aria-label={isDocked ? `Desdocar ${node.title}` : `Docar ${node.title}`}
+            title={isDocked ? 'Voltar ao canvas' : 'Docar na lateral'}
+            className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-emerald-500/60"
+          >
+            {isDocked ? 'Desdocar' : 'Docar'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onRemove(node.id)}
+            aria-label={`Remover nó ${node.title}`}
+            title="Remover nó"
+            className="rounded px-1.5 py-0.5 text-xs text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300 focus:outline-none focus:ring-1 focus:ring-rose-500/60"
+          >
+            ×
+          </button>
+        </div>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {effectiveVisible ? (
+          renderContent ? (
+            renderContent(node, {
+              isVisible: effectiveVisible,
+              isLifted,
+              isDocked,
+            })
+          ) : (
+            <DefaultNodeContent node={node} />
+          )
+        ) : (
+          <div className="flex h-full items-center justify-center text-[10px] text-zinc-600">
+            offscreen
+          </div>
+        )}
+      </div>
+
+      {isCanvas && (
+        <div
+          role="presentation"
+          data-testid={`canvas-node-resize-${node.id}`}
+          onPointerDown={(event) => {
+            if (event.button !== 0) {
+              return;
+            }
+            event.stopPropagation();
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+            resizeState.current = {
+              pointerId: event.pointerId,
+              startClientX: event.clientX,
+              startClientY: event.clientY,
+              originW: node.width,
+              originH: node.height,
+            };
+          }}
+          onPointerMove={(event) => {
+            const resize = resizeState.current;
+            if (!resize || resize.pointerId !== event.pointerId) {
+              return;
+            }
+            const safeZoom = zoom > 0 ? zoom : 1;
+            const dw = (event.clientX - resize.startClientX) / safeZoom;
+            const dh = (event.clientY - resize.startClientY) / safeZoom;
+            onResize(node.id, resize.originW + dw, resize.originH + dh);
+          }}
+          onPointerUp={(event) => {
+            if (resizeState.current?.pointerId === event.pointerId) {
+              resizeState.current = null;
+              event.currentTarget.releasePointerCapture?.(event.pointerId);
+            }
+          }}
+          onPointerCancel={() => {
+            resizeState.current = null;
+          }}
+          className="absolute right-0 bottom-0 h-4 w-4 cursor-nwse-resize"
+          title="Redimensionar"
+        >
+          <span className="absolute right-1 bottom-1 block h-2 w-2 border-r-2 border-b-2 border-zinc-600" />
+        </div>
+      )}
+    </article>
+  );
+}

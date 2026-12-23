@@ -1,0 +1,164 @@
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { SpatialCanvas } from './SpatialCanvas';
+import type { CanvasNode, Floor } from '../types/workspace';
+
+function createFloor(nodes: CanvasNode[]): Floor {
+  return {
+    id: 'floor-ground',
+    name: 'Ground Floor',
+    kind: 'ground',
+    workdir: '.',
+    branch: 'main',
+    camera: { x: 0, y: 0, zoom: 1 },
+    nodes,
+    edges: [],
+  };
+}
+
+const onScreenNode: CanvasNode = {
+  id: 'n-visible',
+  title: 'Terminal Visível',
+  kind: 'terminal',
+  x: 100,
+  y: 100,
+  width: 360,
+  height: 240,
+  provider: null,
+  contentRef: null,
+  metadata: {},
+};
+
+const offScreenNode: CanvasNode = {
+  id: 'n-hidden',
+  title: 'Terminal Longe',
+  kind: 'terminal',
+  x: 5000,
+  y: 5000,
+  width: 360,
+  height: 240,
+  provider: null,
+  contentRef: null,
+  metadata: {},
+};
+
+function renderCanvas(
+  overrides?: Partial<React.ComponentProps<typeof SpatialCanvas>>,
+) {
+  const props: React.ComponentProps<typeof SpatialCanvas> = {
+    projectRoot: 'D:\\Projetos\\Repo',
+    floor: createFloor([onScreenNode, offScreenNode]),
+    error: null,
+    liftedNodeId: null,
+    dockedNodeId: null,
+    onDismissError: vi.fn(),
+    onCameraChange: vi.fn(),
+    onAddNode: vi.fn(),
+    onMoveNode: vi.fn(),
+    onResizeNode: vi.fn(),
+    onRemoveNode: vi.fn(),
+    onSetLiftedNode: vi.fn(),
+    onSetDockedNode: vi.fn(),
+    onToggleLiftNode: vi.fn(),
+    ...overrides,
+  };
+  return { ...render(<SpatialCanvas {...props} />), props };
+}
+
+describe('SpatialCanvas', () => {
+  it('aplica viewport culling deixando de montar conteudo pesado em nos fora da tela', () => {
+    const renderNodeContent = vi.fn((node: CanvasNode) => (
+      <div data-testid={`heavy-${node.id}`}>conteudo-{node.id}</div>
+    ));
+
+    renderCanvas({ renderNodeContent });
+
+    expect(screen.getByTestId('canvas-node-n-visible')).toHaveAttribute(
+      'data-culled',
+      'false',
+    );
+    expect(screen.getByTestId('heavy-n-visible')).toBeInTheDocument();
+
+    expect(screen.getByTestId('canvas-node-n-hidden')).toHaveAttribute(
+      'data-culled',
+      'true',
+    );
+    expect(screen.queryByTestId('heavy-n-hidden')).not.toBeInTheDocument();
+    expect(renderNodeContent).toHaveBeenCalledTimes(1);
+  });
+
+  it('aciona zoom +, -, Reset, Fit e clique no minimapa', () => {
+    const { props } = renderCanvas();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Aumentar zoom' }));
+    expect(props.onCameraChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ zoom: expect.closeTo(1.2, 5) }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reduzir zoom' }));
+    expect(props.onCameraChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ zoom: expect.closeTo(1 / 1.2, 5) }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(props.onCameraChange).toHaveBeenLastCalledWith({
+      x: 0,
+      y: 0,
+      zoom: 1,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fit' }));
+    expect(props.onCameraChange).toHaveBeenCalledTimes(4);
+
+    fireEvent.pointerDown(screen.getByTestId('canvas-minimap'), {
+      clientX: 90,
+      clientY: 60,
+      pointerId: 1,
+    });
+    expect(props.onCameraChange).toHaveBeenCalledTimes(5);
+  });
+
+  it('suporta modo Lift (duplo clique), docagem lateral e saida por Escape', () => {
+    const { props, rerender } = renderCanvas();
+
+    fireEvent.doubleClick(screen.getByTestId('canvas-node-header-n-visible'));
+    expect(props.onToggleLiftNode).toHaveBeenCalledWith('n-visible');
+
+    rerender(
+      <SpatialCanvas
+        {...props}
+        liftedNodeId="n-visible"
+        dockedNodeId={null}
+      />,
+    );
+    expect(screen.getByTestId('canvas-lift-overlay')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(props.onSetLiftedNode).toHaveBeenCalledWith(null);
+
+    rerender(
+      <SpatialCanvas
+        {...props}
+        liftedNodeId={null}
+        dockedNodeId="n-visible"
+      />,
+    );
+    expect(screen.getByTestId('canvas-docked-column')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(props.onSetDockedNode).toHaveBeenCalledWith(null);
+  });
+
+  it('ignora atalhos de zoom quando o foco esta em um input editavel', () => {
+    const { props } = renderCanvas({
+      renderNodeContent: () => <input aria-label="campo-teste" />,
+    });
+
+    const input = screen.getByLabelText('campo-teste');
+    fireEvent.keyDown(input, { key: '=', ctrlKey: true });
+    expect(props.onCameraChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: '=', ctrlKey: true });
+    expect(props.onCameraChange).toHaveBeenCalledTimes(1);
+  });
+});
