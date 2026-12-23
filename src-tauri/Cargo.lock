@@ -1605,6 +1605,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-fs",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
