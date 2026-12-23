@@ -21,6 +21,10 @@ pub fn run() {
     let pty_manager = Arc::new(pty::PtyManager::default());
     let note_watcher_manager = Arc::new(notes::NoteWatcherManager::default());
     let message_broker = Arc::new(broker::MessageBroker::default());
+    let exit_broker = Arc::clone(&message_broker);
+    pty_manager.set_on_session_exit(Arc::new(move |session_id| {
+        exit_broker.revoke_by_session(session_id);
+    }));
     let broker_server = broker::transport::BrokerServer::start(Arc::clone(&message_broker)).ok();
     let broker_server_state = Arc::new(Mutex::new(broker_server));
 

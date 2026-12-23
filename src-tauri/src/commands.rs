@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -5,7 +6,9 @@ use tauri::{AppHandle, State};
 
 use crate::broker::protocol::{BrokerError, MessageEnvelope, PauseScope};
 use crate::broker::store::BrokerSnapshot;
-use crate::broker::{BrokerInfo, FloorTopology, MessageBroker};
+use crate::broker::{
+    BrokerInfo, FloorTopology, MessageBroker, ENV_IPC_ADDR, ENV_NODE_ID, ENV_TOKEN,
+};
 use crate::contracts::{Workspace, WorkspaceError};
 use crate::floors::{
     FloorCreateRequest, FloorCreateResult, FloorError, FloorManager, FloorPruneResult,
@@ -35,6 +38,14 @@ pub fn workspace_save(project_root: String, workspace: Workspace) -> Result<(), 
     persistence::workspace_save(&project_root, &workspace)
 }
 
+pub fn sanitize_broker_env(env: &mut BTreeMap<String, String>) {
+    env.retain(|key, _| {
+        !key.eq_ignore_ascii_case(ENV_NODE_ID)
+            && !key.eq_ignore_ascii_case(ENV_IPC_ADDR)
+            && !key.eq_ignore_ascii_case(ENV_TOKEN)
+    });
+}
+
 #[tauri::command]
 pub fn pty_spawn(
     mut request: PtySpawnRequest,
@@ -42,6 +53,9 @@ pub fn pty_spawn(
     manager: State<'_, Arc<PtyManager>>,
     broker: State<'_, Arc<MessageBroker>>,
 ) -> Result<PtySpawnResponse, PtyError> {
+    // Always strip caller-supplied MAESTRINHO_* vars case-insensitively (even when node_id is None).
+    sanitize_broker_env(&mut request.env);
+
     let bound_node_id = request.node_id.clone();
     if let Some(ref node_id) = bound_node_id {
         let injected = broker
@@ -274,4 +288,23 @@ pub fn broker_reject_message(
 #[tauri::command]
 pub fn broker_info(broker: State<'_, Arc<MessageBroker>>) -> BrokerInfo {
     broker.info()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_broker_env_strips_maestrinho_keys_case_insensitively() {
+        let mut env = BTreeMap::new();
+        env.insert("maestrinho_token".to_string(), "spoofed".to_string());
+        env.insert("Maestrinho_Node_Id".to_string(), "qa".to_string());
+        env.insert("MAESTRINHO_IPC_ADDR".to_string(), "evil".to_string());
+        env.insert("PATH".to_string(), "C:\\Windows".to_string());
+
+        sanitize_broker_env(&mut env);
+
+        assert_eq!(env.len(), 1);
+        assert_eq!(env.get("PATH").map(String::as_str), Some("C:\\Windows"));
+    }
 }

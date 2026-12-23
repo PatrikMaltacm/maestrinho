@@ -100,7 +100,9 @@ fn start_platform_server(
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
     };
-    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+    };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
         PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -114,12 +116,17 @@ fn start_platform_server(
         .collect();
 
     // Verify we can bind the first pipe instance eagerly before returning Ok.
-    let create_instance = move |name: &[u16]| -> Result<isize, BrokerError> {
+    let create_instance = move |name: &[u16], is_first: bool| -> Result<isize, BrokerError> {
+        let open_mode = if is_first {
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            PIPE_ACCESS_DUPLEX
+        };
         // SAFETY: `name` is null-terminated UTF-16 and all flags are valid constants.
         let handle = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
-                PIPE_ACCESS_DUPLEX,
+                open_mode,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 65_536,
@@ -137,7 +144,7 @@ fn start_platform_server(
         Ok(handle as isize)
     };
 
-    let initial_handle = create_instance(&wide_name)?;
+    let initial_handle = create_instance(&wide_name, true)?;
 
     thread::Builder::new()
         .name("broker-pipe-accept".to_string())
@@ -146,7 +153,7 @@ fn start_platform_server(
             loop {
                 let raw = match next_handle.take() {
                     Some(h) => h,
-                    None => match create_instance(&wide_name) {
+                    None => match create_instance(&wide_name, false) {
                         Ok(h) => h,
                         Err(_) => return,
                     },

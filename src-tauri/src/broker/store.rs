@@ -265,7 +265,7 @@ pub fn write_blackboard_artifact(
         envelope.thread_id,
         envelope.hop_count,
         envelope.max_hops,
-        envelope.summary.replace('\n', " "),
+        envelope.summary.replace(['\r', '\n'], " "),
         envelope.created_at,
         body
     );

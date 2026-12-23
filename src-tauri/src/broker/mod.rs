@@ -149,6 +149,39 @@ impl Default for MessageBroker {
     }
 }
 
+fn normalize_root_key(path: &str) -> String {
+    let resolved = std::fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string());
+    let unified = resolved.replace('\\', "/");
+    let trimmed = unified
+        .strip_prefix("//?/")
+        .unwrap_or(&unified)
+        .trim_end_matches('/');
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn validate_topology_root(path_str: &str, label: &str) -> Result<(), BrokerError> {
+    if path_str.trim().is_empty() || path_str.contains('\0') {
+        return Err(BrokerError::InvalidPath(format!("{label} vazio ou inválido")));
+    }
+    let path = std::path::Path::new(path_str);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(BrokerError::InvalidPath(format!(
+            "{label} deve ser absoluto e sem '..': {path_str}"
+        )));
+    }
+    Ok(())
+}
+
 impl MessageBroker {
     pub fn new(max_hops: u32, max_messages_per_minute: usize) -> Self {
         Self {
@@ -173,8 +206,18 @@ impl MessageBroker {
     }
 
     pub fn sync_topology(&self, topology: FloorTopology) -> Result<(), BrokerError> {
+        if topology.floor_id.trim().is_empty() || topology.floor_id.contains('\0') {
+            return Err(BrokerError::InvalidPayload(
+                "floorId vazio ou inválido".to_string(),
+            ));
+        }
+        validate_topology_root(&topology.project_root, "projectRoot")?;
+        validate_topology_root(&topology.floor_root, "floorRoot")?;
+
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let project_changed = guard.project_root.as_deref() != Some(topology.project_root.as_str());
+        let incoming_key = normalize_root_key(&topology.project_root);
+        let current_key = guard.project_root.as_deref().map(normalize_root_key);
+        let project_changed = current_key.as_deref() != Some(incoming_key.as_str());
         if project_changed {
             let loaded = load_broker_state(&topology.project_root)?;
             guard.project_root = Some(topology.project_root.clone());
@@ -436,6 +479,12 @@ impl MessageBroker {
                             .iter()
                             .find(|m| m.id == *parent_id)
                             .ok_or_else(|| BrokerError::NotFound(parent_id.clone()))?;
+                        if parent.from != req.from && parent.to != req.from {
+                            return Err(BrokerError::AclDenied(format!(
+                                "nó '{}' não participa da mensagem pai '{}'",
+                                req.from, parent.id
+                            )));
+                        }
                         (parent.thread_id.clone(), parent.hop_count.saturating_add(1))
                     }
                     None => (
@@ -1085,5 +1134,115 @@ mod tests {
             let _ = fs::remove_dir(&link);
             assert!(matches!(res, Err(BrokerError::InvalidPath(_))));
         }
+    }
+
+    #[test]
+    fn sync_topology_preserves_tokens_across_casing_and_slash_variants_and_validates_roots() {
+        let dir = TempDirGuard::new("sync-norm");
+        let broker = MessageBroker::default();
+        let raw_path = dir.path().to_string_lossy().into_owned();
+        let alt_path = raw_path.replace('\\', "/").to_ascii_lowercase();
+
+        broker
+            .sync_topology(FloorTopology {
+                project_root: raw_path.clone(),
+                floor_id: "floor-ground".to_string(),
+                floor_root: raw_path.clone(),
+                nodes: vec![make_node("qa"), make_node("sm")],
+                edges: vec![edge("e1", "qa", "sm", false, false)],
+            })
+            .expect("initial sync");
+        let tok = broker.issue_node_token("qa", "floor-ground").expect("token");
+
+        // Equivalent path with different casing/separators must NOT wipe active tokens.
+        broker
+            .sync_topology(FloorTopology {
+                project_root: alt_path.clone(),
+                floor_id: "floor-ground".to_string(),
+                floor_root: alt_path,
+                nodes: vec![make_node("qa"), make_node("sm")],
+                edges: vec![edge("e1", "qa", "sm", false, false)],
+            })
+            .expect("normalized sync");
+        assert!(broker.snapshot().active_nodes.contains(&"qa".to_string()));
+        assert!(broker
+            .handle_request(BrokerRequest {
+                token: tok,
+                from: "qa".to_string(),
+                command: BrokerCommand::Peers,
+            })
+            .ok);
+
+        // Relative or traversal floor_root must fail validation.
+        assert!(matches!(
+            broker.sync_topology(FloorTopology {
+                project_root: raw_path.clone(),
+                floor_id: "floor-x".to_string(),
+                floor_root: "relative/floor".to_string(),
+                nodes: vec![],
+                edges: vec![],
+            }),
+            Err(BrokerError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            broker.sync_topology(FloorTopology {
+                project_root: raw_path.clone(),
+                floor_id: "floor-x".to_string(),
+                floor_root: format!("{raw_path}\\..\\escape"),
+                nodes: vec![],
+                edges: vec![],
+            }),
+            Err(BrokerError::InvalidPath(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_parent_message_from_non_participant() {
+        let dir = TempDirGuard::new("parent-acl");
+        let broker = MessageBroker::new(4, 10);
+        broker
+            .sync_topology(setup_topology(
+                dir.path(),
+                vec![
+                    edge("e-qa-sm", "qa", "sm", false, false),
+                    edge("e-dev-sm", "dev", "sm", false, false),
+                ],
+            ))
+            .expect("sync");
+        let qa_tok = broker.issue_node_token("qa", "floor-ground").expect("qa");
+        let dev_tok = broker.issue_node_token("dev", "floor-ground").expect("dev");
+
+        let sent: MessageEnvelope = serde_json::from_value(
+            broker
+                .handle_request(BrokerRequest {
+                    token: qa_tok,
+                    from: "qa".to_string(),
+                    command: BrokerCommand::Send {
+                        to: "sm".to_string(),
+                        message_type: MessageType::Task,
+                        summary: "msg privada".to_string(),
+                        body: "detalhe".to_string(),
+                        thread_id: None,
+                        parent_message_id: None,
+                    },
+                })
+                .data
+                .unwrap(),
+        )
+        .expect("envelope");
+
+        let spoof_reply = broker.handle_request(BrokerRequest {
+            token: dev_tok,
+            from: "dev".to_string(),
+            command: BrokerCommand::Send {
+                to: "sm".to_string(),
+                message_type: MessageType::Review,
+                summary: "tentando entrar na thread".to_string(),
+                body: "nope".to_string(),
+                thread_id: None,
+                parent_message_id: Some(sent.id),
+            },
+        });
+        assert!(matches!(spoof_reply.error, Some(BrokerError::AclDenied(_))));
     }
 }
