@@ -1,7 +1,10 @@
+import { MarkdownNoteNode } from './MarkdownNoteNode';
 import { SpatialCanvas } from './SpatialCanvas';
 import { TerminalNode } from './TerminalNode';
+import { formatErrorMessage, resolveFloorCwd } from '../lib/floorHelpers';
+import { createNote, isNoteError } from '../lib/notesClient';
 import { useAppStore } from '../store/useAppStore';
-import type { Floor } from '../types/workspace';
+import type { CanvasNode, Floor } from '../types/workspace';
 
 interface ActiveFloorStageProps {
   projectRoot: string;
@@ -32,6 +35,22 @@ export function ActiveFloorStage({
   const setDockedNode = useAppStore((state) => state.setDockedNode);
   const toggleLiftNode = useAppStore((state) => state.toggleLiftNode);
 
+  const handleCreateNote = (suggested: CanvasNode) => {
+    const floorRoot = resolveFloorCwd(projectRoot, floor.workdir);
+    void createNote(floorRoot, suggested.title)
+      .then((doc) => {
+        addCanvasNode({
+          ...suggested,
+          contentRef: doc.contentRef,
+        });
+      })
+      .catch((err: unknown) => {
+        useAppStore.setState({
+          error: isNoteError(err) ? err.message : formatErrorMessage(err),
+        });
+      });
+  };
+
   return (
     <SpatialCanvas
       projectRoot={projectRoot}
@@ -59,11 +78,21 @@ export function ActiveFloorStage({
             />
           );
         }
+        if (node.kind === 'note') {
+          return (
+            <MarkdownNoteNode
+              projectRoot={projectRoot}
+              floor={floor}
+              node={node}
+            />
+          );
+        }
         return null;
       }}
       onDismissError={onDismissError}
       onCameraChange={setActiveFloorCamera}
       onAddNode={addCanvasNode}
+      onCreateNote={handleCreateNote}
       onMoveNode={moveCanvasNode}
       onResizeNode={resizeCanvasNode}
       onRemoveNode={removeCanvasNode}

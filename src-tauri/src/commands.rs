@@ -1,13 +1,15 @@
 use std::sync::Arc;
 
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::contracts::{Workspace, WorkspaceError};
 use crate::floors::{
     FloorCreateRequest, FloorCreateResult, FloorError, FloorManager, FloorPruneResult,
     FloorRemoveRequest, WorktreeInfo,
 };
+use crate::notes::watcher::TauriNoteEventSink;
+use crate::notes::{self, NoteDocument, NoteError, NoteWatcherManager};
 use crate::persistence;
 use crate::providers::{
     LaunchOptions, ProviderAuthStatus, ProviderError, ProviderInfo, ProviderLaunchSpec,
@@ -146,4 +148,55 @@ pub async fn floor_prune(
     tauri::async_runtime::spawn_blocking(move || mgr.prune(&project_root))
         .await
         .map_err(|err| FloorError::GitFailed(format!("falha ao podar floors: {err}")))?
+}
+
+#[tauri::command]
+pub fn note_read(floor_root: String, content_ref: String) -> Result<NoteDocument, NoteError> {
+    notes::note_read(&floor_root, &content_ref)
+}
+
+#[tauri::command]
+pub fn note_write(
+    floor_root: String,
+    content_ref: String,
+    content: String,
+    watcher: State<'_, Arc<NoteWatcherManager>>,
+) -> Result<NoteDocument, NoteError> {
+    notes::note_write(&floor_root, &content_ref, &content, Some(&watcher))
+}
+
+#[tauri::command]
+pub fn note_create(
+    floor_root: String,
+    title: String,
+    initial_content: Option<String>,
+) -> Result<NoteDocument, NoteError> {
+    notes::note_create(&floor_root, &title, initial_content.as_deref())
+}
+
+#[tauri::command]
+pub fn note_watch(
+    watch_id: String,
+    floor_id: String,
+    floor_root: String,
+    content_ref: String,
+    app: AppHandle,
+    watcher: State<'_, Arc<NoteWatcherManager>>,
+) -> Result<(), NoteError> {
+    watcher.watch(
+        watch_id,
+        floor_id,
+        &floor_root,
+        &content_ref,
+        Arc::new(TauriNoteEventSink::new(app)),
+    )
+}
+
+#[tauri::command]
+pub fn note_unwatch(
+    watch_id: String,
+    watcher: State<'_, Arc<NoteWatcherManager>>,
+) -> Result<(), NoteError> {
+    watcher.unwatch(&watch_id);
+    Ok(())
 }

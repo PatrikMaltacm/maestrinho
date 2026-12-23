@@ -1,0 +1,290 @@
+import { useEffect, useRef, useState } from 'react';
+import { resolveFloorCwd } from '../lib/floorHelpers';
+import { MarkdownPreview } from '../lib/markdownPreview';
+import {
+  isNoteError,
+  listenNoteUpdated,
+  readNote,
+  unwatchNote,
+  watchNote,
+  writeNote,
+  type NoteUpdatedEvent,
+} from '../lib/notesClient';
+import type { CanvasNode, Floor } from '../types/workspace';
+
+export const NOTE_SAVE_DEBOUNCE_MS = 400;
+
+interface MarkdownNoteNodeProps {
+  projectRoot: string;
+  floor: Floor;
+  node: CanvasNode;
+}
+
+function formatNoteError(err: unknown): string {
+  if (isNoteError(err)) {
+    return err.message;
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return 'Falha ao sincronizar nota Markdown.';
+}
+
+export function MarkdownNoteNode({
+  projectRoot,
+  floor,
+  node,
+}: MarkdownNoteNodeProps) {
+  const floorRoot = resolveFloorCwd(projectRoot, floor.workdir);
+  const contentRef = node.contentRef ?? '';
+
+  const [mode, setMode] = useState<'edit' | 'preview'>('edit');
+  const [content, setContent] = useState('');
+  const [loading, setLoading] = useState(Boolean(contentRef));
+  const [saveState, setSaveState] = useState<'saved' | 'dirty' | 'saving' | 'error'>(
+    'saved',
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [externalConflict, setExternalConflict] = useState<NoteUpdatedEvent | null>(
+    null,
+  );
+
+  const dirtyRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSavedHashRef = useRef<string | null>(null);
+
+  const clearSaveTimer = () => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!contentRef) {
+      return;
+    }
+
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+
+    const bootstrap = async () => {
+      try {
+        const doc = await readNote(floorRoot, contentRef);
+        if (cancelled) {
+          return;
+        }
+        setContent(doc.content);
+        lastSavedHashRef.current = doc.hash;
+        dirtyRef.current = false;
+        setSaveState('saved');
+        setError(null);
+        setLoading(false);
+
+        await watchNote({
+          watchId: node.id,
+          floorId: floor.id,
+          floorRoot,
+          contentRef: doc.contentRef,
+        });
+        if (cancelled) {
+          void unwatchNote(node.id).catch(() => undefined);
+          return;
+        }
+
+        unlisten = await listenNoteUpdated((event) => {
+          if (event.watchId !== node.id) {
+            return;
+          }
+          if (event.hash === lastSavedHashRef.current) {
+            return;
+          }
+          if (dirtyRef.current) {
+            // Never overwrite unsaved user edits silently when an agent modifies disk.
+            setExternalConflict(event);
+            return;
+          }
+          lastSavedHashRef.current = event.hash;
+          setContent(event.content);
+          setExternalConflict(null);
+          setSaveState('saved');
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setLoading(false);
+          setSaveState('error');
+          setError(formatNoteError(err));
+        }
+      }
+    };
+
+    void bootstrap();
+
+    return () => {
+      cancelled = true;
+      clearSaveTimer();
+      unlisten?.();
+      void unwatchNote(node.id).catch(() => undefined);
+    };
+  }, [node.id, floor.id, floorRoot, contentRef]);
+
+  const persistNow = async (nextContent: string) => {
+    if (!contentRef) {
+      return;
+    }
+    setSaveState('saving');
+    setError(null);
+    try {
+      const saved = await writeNote(floorRoot, contentRef, nextContent);
+      lastSavedHashRef.current = saved.hash;
+      dirtyRef.current = false;
+      setSaveState('saved');
+      setExternalConflict(null);
+    } catch (err) {
+      setSaveState('error');
+      setError(formatNoteError(err));
+    }
+  };
+
+  const handleChange = (nextContent: string) => {
+    setContent(nextContent);
+    dirtyRef.current = true;
+    setSaveState('dirty');
+    clearSaveTimer();
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      void persistNow(nextContent);
+    }, NOTE_SAVE_DEBOUNCE_MS);
+  };
+
+  const displayedError = contentRef
+    ? error
+    : 'Nota sem arquivo vinculado (contentRef ausente).';
+
+  const statusLabel =
+    saveState === 'saving'
+      ? 'Salvando…'
+      : saveState === 'dirty'
+        ? 'Não salvo'
+        : saveState === 'error'
+          ? 'Erro'
+          : 'Salvo';
+
+  return (
+    <div
+      data-testid={`note-node-${node.id}`}
+      data-note-input="true"
+      className="flex h-full w-full flex-col bg-zinc-950"
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/70 px-2.5 py-1 text-[10px]">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setMode('edit')}
+            aria-pressed={mode === 'edit'}
+            className={`rounded px-2 py-0.5 font-medium transition ${
+              mode === 'edit'
+                ? 'bg-zinc-800 text-zinc-100'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Editar
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('preview')}
+            aria-pressed={mode === 'preview'}
+            className={`rounded px-2 py-0.5 font-medium transition ${
+              mode === 'preview'
+                ? 'bg-zinc-800 text-zinc-100'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Preview
+          </button>
+        </div>
+
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            title={contentRef}
+            className="max-w-[140px] truncate font-mono text-zinc-500"
+          >
+            {contentRef}
+          </span>
+          <span
+            data-testid={`note-status-${node.id}`}
+            className={
+              saveState === 'error'
+                ? 'text-rose-300'
+                : saveState === 'dirty'
+                  ? 'text-amber-300'
+                  : 'text-zinc-400'
+            }
+          >
+            {statusLabel}
+          </span>
+        </div>
+      </div>
+
+      {externalConflict && (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[10px] text-amber-200"
+        >
+          <span>Arquivo alterado externamente no disco.</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                clearSaveTimer();
+                dirtyRef.current = false;
+                lastSavedHashRef.current = externalConflict.hash;
+                setContent(externalConflict.content);
+                setExternalConflict(null);
+                setSaveState('saved');
+              }}
+              className="rounded border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 font-medium hover:bg-amber-500/30"
+            >
+              Recarregar do disco
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setExternalConflict(null);
+                void persistNow(content);
+              }}
+              className="rounded border border-zinc-600 bg-zinc-800 px-2 py-0.5 text-zinc-200 hover:bg-zinc-700"
+            >
+              Manter minha versão
+            </button>
+          </div>
+        </div>
+      )}
+
+      {displayedError && (
+        <div
+          role="alert"
+          className="shrink-0 border-b border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[10px] text-rose-200"
+        >
+          {displayedError}
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1 overflow-auto p-2.5">
+        {loading ? (
+          <p className="text-xs text-zinc-500">Carregando nota…</p>
+        ) : mode === 'edit' ? (
+          <textarea
+            aria-label={`Editor da nota ${node.title}`}
+            value={content}
+            onChange={(event) => handleChange(event.target.value)}
+            placeholder="Escreva em Markdown…"
+            className="h-full w-full resize-none bg-transparent font-mono text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
+          />
+        ) : (
+          <MarkdownPreview markdown={content} />
+        )}
+      </div>
+    </div>
+  );
+}
