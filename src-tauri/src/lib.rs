@@ -8,6 +8,7 @@ pub mod projects;
 pub mod providers;
 pub mod pty;
 pub mod roles;
+pub mod skills;
 
 use std::sync::{Arc, Mutex};
 
@@ -20,6 +21,7 @@ fn health_check() -> &'static str {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _ = skills::install_maestrinho_skill_for_current_user();
     let pty_manager = Arc::new(pty::PtyManager::default());
     let note_watcher_manager = Arc::new(notes::NoteWatcherManager::default());
     let message_broker = Arc::new(broker::MessageBroker::default());
