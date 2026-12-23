@@ -937,6 +937,7 @@ mod tests {
             height: 200.0,
             provider: None,
             content_ref: None,
+            role_id: None,
             metadata: Default::default(),
         }
     }

@@ -22,6 +22,7 @@ import {
   type ProviderDescriptor,
   type ProviderInfo,
 } from '../lib/providersClient';
+import type { AgentRole } from '../lib/rolesClient';
 import type { CameraState, CanvasNode, Floor } from '../types/workspace';
 import { AgyStatusBadge } from './AgyStatusBadge';
 import { CableLayer, type CableDraft } from './CableLayer';
@@ -40,6 +41,7 @@ import {
   NoteIcon,
   PlusIcon,
   ResetViewIcon,
+  RoleIcon,
   TerminalIcon,
 } from './Icons';
 import { ProviderMenu } from './ProviderMenu';
@@ -54,7 +56,9 @@ interface SpatialCanvasProps {
   edgeTraffic?: Readonly<Record<string, EdgeTraffic>>;
   providers?: readonly ProviderInfo[];
   providersLoading?: boolean;
+  roles?: readonly AgentRole[];
   onRefreshProviders?: () => void;
+  onOpenRoles?: () => void;
   renderNodeContent?: NodeContentRenderer;
   overlayLayer?: ReactNode;
   floatingLayer?: ReactNode;
@@ -101,6 +105,7 @@ function createPlaceholderNode(
   existingCount: number,
   descriptor?: ProviderDescriptor,
   customTitle?: string,
+  roleId?: string | null,
 ): CanvasNode {
   const center = screenToWorld(
     { x: viewport.width / 2, y: viewport.height / 2 },
@@ -139,6 +144,7 @@ function createPlaceholderNode(
     height,
     provider,
     contentRef: kind === 'note' ? `notes/${id}.md` : null,
+    roleId: kind === 'note' ? null : (roleId ?? null),
     metadata,
   };
 }
@@ -153,7 +159,9 @@ export function SpatialCanvas({
   edgeTraffic = {},
   providers = [],
   providersLoading = false,
+  roles = [],
   onRefreshProviders,
+  onOpenRoles,
   renderNodeContent,
   overlayLayer,
   floatingLayer,
@@ -633,6 +641,20 @@ export function SpatialCanvas({
               <NoteIcon className="h-3.5 w-3.5" />
             </button>
           </IconTooltip>
+          {onOpenRoles && (
+            <IconTooltip label="Roles & Instruções" side="bottom">
+              <button
+                type="button"
+                data-testid="open-roles-btn"
+                onClick={onOpenRoles}
+                aria-label="Roles & Instruções"
+                title="Roles & Instruções"
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/[0.08] hover:text-zinc-50 focus:outline-none focus:ring-1 focus:ring-white/20"
+              >
+                <RoleIcon className="h-3.5 w-3.5" />
+              </button>
+            </IconTooltip>
+          )}
 
           <span className="mx-1 h-4 w-px bg-white/10" aria-hidden="true" />
 
@@ -812,8 +834,9 @@ export function SpatialCanvas({
           providers={providers}
           providersLoading={providersLoading}
           existingNodeCount={floor.nodes.length}
+          roles={roles}
           onCancel={() => setCreateTerminalProviderId(null)}
-          onSubmit={(descriptor, title) => {
+          onSubmit={(descriptor, title, roleId) => {
             onAddNode(
               createPlaceholderNode(
                 descriptor.nodeKind,
@@ -822,6 +845,7 @@ export function SpatialCanvas({
                 floor.nodes.length,
                 descriptor,
                 title,
+                roleId ?? null,
               ),
             );
             setCreateTerminalProviderId(null);

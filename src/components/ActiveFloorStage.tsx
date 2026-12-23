@@ -1,11 +1,13 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MarkdownNoteNode } from './MarkdownNoteNode';
 import { PromptComposer } from './PromptComposer';
+import { RolesModal } from './RolesModal';
 import { SpatialCanvas } from './SpatialCanvas';
 import { TerminalNode } from './TerminalNode';
 import { syncBrokerTopology } from '../lib/brokerClient';
 import { formatErrorMessage, resolveFloorCwd } from '../lib/floorHelpers';
 import { createNote, isNoteError } from '../lib/notesClient';
+import { listRoles, type AgentRole } from '../lib/rolesClient';
 import { useAppStore } from '../store/useAppStore';
 import type { CanvasNode, Floor } from '../types/workspace';
 
@@ -61,6 +63,57 @@ export function ActiveFloorStage({
   const toggleLiftNode = useAppStore((state) => state.toggleLiftNode);
 
   const floorRoot = resolveFloorCwd(projectRoot, floor.workdir);
+  const [roles, setRoles] = useState<AgentRole[]>([]);
+  const [rolesModalOpen, setRolesModalOpen] = useState(false);
+  const activeProjectRootRef = useRef(projectRoot);
+  const rolesReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeProjectRootRef.current = projectRoot;
+  }, [projectRoot]);
+
+  const refreshRoles = useCallback(async () => {
+    const reqRoot = projectRoot;
+    const reqSeq = ++rolesReqSeqRef.current;
+    try {
+      const loaded = await listRoles(reqRoot);
+      if (
+        mountedRef.current &&
+        activeProjectRootRef.current === reqRoot &&
+        rolesReqSeqRef.current === reqSeq
+      ) {
+        setRoles(loaded);
+      }
+    } catch {
+      // Roles IPC may be unavailable outside the Tauri runtime.
+    }
+  }, [projectRoot]);
+
+  useEffect(() => {
+    const reqRoot = projectRoot;
+    const reqSeq = ++rolesReqSeqRef.current;
+    void listRoles(reqRoot)
+      .then((loaded) => {
+        if (
+          mountedRef.current &&
+          activeProjectRootRef.current === reqRoot &&
+          rolesReqSeqRef.current === reqSeq
+        ) {
+          setRoles(loaded);
+        }
+      })
+      .catch(() => {
+        // Roles IPC may be unavailable outside the Tauri runtime.
+      });
+  }, [projectRoot]);
 
   // Keep Broker ACL topology synced with the active Floor without noisy errors in browser dev/tests.
   useEffect(() => {
@@ -118,17 +171,20 @@ export function ActiveFloorStage({
   };
 
   return (
-    <SpatialCanvas
-      projectRoot={projectRoot}
-      floor={floor}
-      error={error}
-      liftedNodeId={liftedNodeId}
-      dockedNodeId={dockedNodeId}
-      selectedEdgeId={selectedEdgeId}
-      edgeTraffic={edgeTraffic}
-      providers={providers}
-      providersLoading={providersLoading}
-      onRefreshProviders={() => void refreshProviders()}
+    <>
+      <SpatialCanvas
+        projectRoot={projectRoot}
+        floor={floor}
+        error={error}
+        liftedNodeId={liftedNodeId}
+        dockedNodeId={dockedNodeId}
+        selectedEdgeId={selectedEdgeId}
+        edgeTraffic={edgeTraffic}
+        providers={providers}
+        providersLoading={providersLoading}
+        roles={roles}
+        onRefreshProviders={() => void refreshProviders()}
+        onOpenRoles={() => setRolesModalOpen(true)}
       renderNodeContent={(node, ctx) => {
         if (node.kind === 'terminal' || node.kind === 'agent') {
           return (
@@ -192,5 +248,16 @@ export function ActiveFloorStage({
       onSetDockedNode={setDockedNode}
       onToggleLiftNode={toggleLiftNode}
     />
+      {rolesModalOpen && (
+        <RolesModal
+          key={`${projectRoot}:${floorRoot}`}
+          projectRoot={projectRoot}
+          floorRoot={floorRoot}
+          roles={roles}
+          onRolesChanged={refreshRoles}
+          onClose={() => setRolesModalOpen(false)}
+        />
+      )}
+    </>
   );
 }

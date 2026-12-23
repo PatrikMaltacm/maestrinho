@@ -7,6 +7,7 @@ pub mod persistence;
 pub mod projects;
 pub mod providers;
 pub mod pty;
+pub mod roles;
 
 use std::sync::{Arc, Mutex};
 
@@ -96,7 +97,11 @@ pub fn run() {
             commands::broker_set_paused,
             commands::broker_approve_message,
             commands::broker_reject_message,
-            commands::broker_info
+            commands::broker_info,
+            commands::role_list,
+            commands::role_save,
+            commands::role_delete,
+            commands::role_load_project_instructions
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

@@ -17,6 +17,7 @@ import {
   type ProviderEntry,
   type ProviderInfo,
 } from '../lib/providersClient';
+import type { AgentRole } from '../lib/rolesClient';
 import { CloseIcon, ProviderIcon } from './Icons';
 
 interface CreateTerminalModalProps {
@@ -25,8 +26,13 @@ interface CreateTerminalModalProps {
   providers: readonly ProviderInfo[];
   providersLoading: boolean;
   existingNodeCount: number;
+  roles?: readonly AgentRole[];
   onCancel: () => void;
-  onSubmit: (descriptor: ProviderDescriptor, title: string) => void;
+  onSubmit: (
+    descriptor: ProviderDescriptor,
+    title: string,
+    roleId?: string | null,
+  ) => void;
 }
 
 function getDefaultTitle(
@@ -42,11 +48,13 @@ export function CreateTerminalModal({
   providers,
   providersLoading,
   existingNodeCount,
+  roles = [],
   onCancel,
   onSubmit,
 }: CreateTerminalModalProps) {
   const titleId = useId();
   const inputId = useId();
+  const roleSelectId = useId();
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   const entries = useMemo<ProviderEntry[]>(
@@ -59,6 +67,7 @@ export function CreateTerminalModal({
 
   const initialEntry = resolveEntry(initialProviderId);
   const [selectedProviderId, setSelectedProviderId] = useState(initialEntry.id);
+  const [selectedRoleId, setSelectedRoleId] = useState<string>('');
   const [name, setName] = useState(() =>
     getDefaultTitle(initialEntry, existingNodeCount),
   );
@@ -109,7 +118,11 @@ export function CreateTerminalModal({
     }
 
     setValidationError(null);
-    onSubmit(selectedEntry, validation.title);
+    onSubmit(
+      selectedEntry,
+      validation.title,
+      selectedRoleId ? selectedRoleId : null,
+    );
   };
 
   const trimmedLength = name.trim().length;
@@ -245,6 +258,31 @@ export function CreateTerminalModal({
               </p>
             )}
           </div>
+
+          {roles.length > 0 && (
+            <div>
+              <label
+                htmlFor={roleSelectId}
+                className="text-[11px] font-medium text-zinc-400"
+              >
+                Role (opcional)
+              </label>
+              <select
+                id={roleSelectId}
+                data-testid="terminal-modal-role-select"
+                value={selectedRoleId}
+                onChange={(event) => setSelectedRoleId(event.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-white/30 focus:outline-none focus:ring-1 focus:ring-white/20"
+              >
+                <option value="">Nenhuma</option>
+                {roles.map((role) => (
+                  <option key={role.id} value={role.id}>
+                    {role.name} ({role.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="space-y-1.5 rounded-lg border border-white/[0.07] bg-zinc-950/60 px-3 py-2.5 text-[11px]">
             <div className="flex items-center justify-between gap-2">

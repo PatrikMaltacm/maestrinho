@@ -45,6 +45,7 @@ export interface CanvasNode {
   height: number;
   provider: ProviderConfig | null;
   contentRef: string | null;
+  roleId?: string | null;
   metadata: Record<string, string>;
 }
 

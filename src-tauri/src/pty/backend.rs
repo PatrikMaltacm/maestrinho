@@ -90,6 +90,10 @@ pub struct PtySpawnRequest {
     pub id: Option<String>,
     #[serde(default)]
     pub node_id: Option<String>,
+    #[serde(default)]
+    pub role_id: Option<String>,
+    #[serde(default)]
+    pub project_root: Option<String>,
     pub floor_id: String,
     pub command: Option<String>,
     #[serde(default)]
@@ -570,6 +574,8 @@ mod tests {
             let err = resolve_spawn_config(&PtySpawnRequest {
                 id: None,
                 node_id: None,
+                role_id: None,
+                project_root: None,
                 floor_id: "floor-ground".to_string(),
                 command: Some(shim_str.clone()),
                 args: vec![bad_arg.to_string()],
@@ -588,6 +594,8 @@ mod tests {
         let config = resolve_spawn_config(&PtySpawnRequest {
             id: None,
             node_id: None,
+            role_id: None,
+            project_root: None,
             floor_id: "floor-ground".to_string(),
             command: Some(shim_str),
             args: vec!["--model".to_string(), "claude sonnet".to_string()],

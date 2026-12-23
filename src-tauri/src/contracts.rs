@@ -75,6 +75,8 @@ pub struct CanvasNode {
     #[serde(default)]
     pub content_ref: Option<String>,
     #[serde(default)]
+    pub role_id: Option<String>,
+    #[serde(default)]
     pub metadata: BTreeMap<String, String>,
 }
 
@@ -280,6 +282,14 @@ pub fn validate_workspace(workspace: &Workspace) -> Result<(), WorkspaceError> {
             }
             if let Some(ref content_ref) = node.content_ref {
                 validate_relative_ref(content_ref)?;
+            }
+            if let Some(ref role_id) = node.role_id {
+                crate::roles::validate_role_id(role_id).map_err(|err| {
+                    WorkspaceError::Validation(format!(
+                        "roleId inválido no node {}: {err}",
+                        node.id
+                    ))
+                })?;
             }
             if let Some(ref provider) = node.provider {
                 if provider.label.trim().is_empty() {

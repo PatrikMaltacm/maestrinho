@@ -24,6 +24,9 @@ use crate::providers::{
     ProviderRegistry,
 };
 use crate::pty::{PtyError, PtyManager, PtySpawnRequest, PtySpawnResponse};
+use crate::roles::{
+    self, AgentRole, ProjectInstructionFile, RoleError, ENV_ROLE_ID, ENV_ROLE_PATH,
+};
 
 fn app_config_dir(app: &AppHandle) -> Result<std::path::PathBuf, WorkspaceError> {
     app.path().app_config_dir().map_err(|err| {
@@ -89,7 +92,22 @@ pub fn sanitize_broker_env(env: &mut BTreeMap<String, String>) {
             && !key.eq_ignore_ascii_case(ENV_NODE_NAME)
             && !key.eq_ignore_ascii_case(ENV_IPC_ADDR)
             && !key.eq_ignore_ascii_case(ENV_TOKEN)
+            && !key.eq_ignore_ascii_case(ENV_ROLE_ID)
+            && !key.eq_ignore_ascii_case(ENV_ROLE_PATH)
     });
+}
+
+pub fn inject_role_env(
+    env: &mut BTreeMap<String, String>,
+    project_root: &str,
+    role_id: &str,
+) -> Result<(), RoleError> {
+    let role_path = roles::resolve_role_file_path(project_root, role_id)?;
+    let raw_path = role_path.to_string_lossy();
+    let clean_path = strip_windows_verbatim_prefix(&raw_path, cfg!(windows)).to_string();
+    env.insert(ENV_ROLE_ID.to_string(), role_id.to_string());
+    env.insert(ENV_ROLE_PATH.to_string(), clean_path);
+    Ok(())
 }
 
 fn cli_binary_name() -> &'static str {
@@ -223,6 +241,18 @@ pub fn pty_spawn(
     }
 
     let inferred_profile = WakeupProfile::infer_from_command(request.command.as_deref());
+    if let Some(ref role_id) = request.role_id {
+        let trimmed = role_id.trim();
+        if !trimmed.is_empty() {
+            let root = request
+                .project_root
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&request.cwd);
+            inject_role_env(&mut request.env, root, trimmed)
+                .map_err(|err| PtyError::SpawnFailed(err.to_string()))?;
+        }
+    }
     let bound_node_id = request.node_id.clone();
     if let Some(ref node_id) = bound_node_id {
         let injected = broker
@@ -458,6 +488,28 @@ pub fn broker_info(broker: State<'_, Arc<MessageBroker>>) -> BrokerInfo {
     broker.info()
 }
 
+#[tauri::command]
+pub fn role_list(project_root: String) -> Result<Vec<AgentRole>, RoleError> {
+    roles::role_list(&project_root)
+}
+
+#[tauri::command]
+pub fn role_save(project_root: String, role: AgentRole) -> Result<AgentRole, RoleError> {
+    roles::role_save(&project_root, &role)
+}
+
+#[tauri::command]
+pub fn role_delete(project_root: String, role_id: String) -> Result<(), RoleError> {
+    roles::role_delete(&project_root, &role_id)
+}
+
+#[tauri::command]
+pub fn role_load_project_instructions(
+    workdir: String,
+) -> Result<Vec<ProjectInstructionFile>, RoleError> {
+    roles::role_load_project_instructions(&workdir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,12 +521,50 @@ mod tests {
         env.insert("Maestrinho_Node_Id".to_string(), "qa".to_string());
         env.insert("maestrinho_node_name".to_string(), "Fake QA".to_string());
         env.insert("MAESTRINHO_IPC_ADDR".to_string(), "evil".to_string());
+        env.insert("maestrinho_role_id".to_string(), "spoofed-role".to_string());
+        env.insert("Maestrinho_Role_Path".to_string(), "C:\\evil.json".to_string());
         env.insert("PATH".to_string(), "C:\\Windows".to_string());
 
         sanitize_broker_env(&mut env);
 
         assert_eq!(env.len(), 1);
         assert_eq!(env.get("PATH").map(String::as_str), Some("C:\\Windows"));
+    }
+
+    #[test]
+    fn inject_role_env_sets_validated_path_and_rejects_invalid_id() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "maestrinho-role-env-Área Café-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let root = dir.to_string_lossy().into_owned();
+        let role = AgentRole {
+            schema_version: roles::ROLES_SCHEMA_VERSION,
+            id: "qa-senior".to_string(),
+            name: "QA Senior".to_string(),
+            description: "Desc".to_string(),
+            system_prompt: "Prompt".to_string(),
+            default_provider: None,
+            default_model: None,
+            allowed_tools: vec![],
+            tags: vec![],
+        };
+        roles::role_save(&root, &role).expect("save role");
+
+        let mut env = BTreeMap::new();
+        inject_role_env(&mut env, &root, "qa-senior").expect("inject");
+        assert_eq!(env.get(ENV_ROLE_ID).map(String::as_str), Some("qa-senior"));
+        let injected_path = env.get(ENV_ROLE_PATH).expect("role path");
+        assert!(injected_path.ends_with("qa-senior.json"));
+        assert!(!injected_path.starts_with(r"\\?\"));
+
+        assert!(inject_role_env(&mut env, &root, "../escape").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

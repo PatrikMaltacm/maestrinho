@@ -411,6 +411,7 @@ mod tests {
                                 env,
                             }),
                             content_ref: Some("notes/dev.md".to_string()),
+                            role_id: None,
                             metadata,
                         },
                         CanvasNode {
@@ -429,6 +430,7 @@ mod tests {
                                 env: BTreeMap::new(),
                             }),
                             content_ref: None,
+                            role_id: None,
                             metadata: BTreeMap::new(),
                         },
                     ],
@@ -460,6 +462,7 @@ mod tests {
                         height: 180.0,
                         provider: None,
                         content_ref: Some("notes/resumo.md".to_string()),
+                        role_id: None,
                         metadata: BTreeMap::new(),
                     }],
                     edges: Vec::new(),
@@ -669,6 +672,19 @@ mod tests {
         let edge: CableEdge = serde_json::from_str(legacy_json).expect("deserialize legacy edge");
         assert!(!edge.bidirectional);
         assert!(!edge.manual_gate);
+
+        let legacy_node_json = r#"{
+            "id": "n-legacy",
+            "title": "Legacy",
+            "kind": "agent",
+            "x": 0.0,
+            "y": 0.0,
+            "width": 300.0,
+            "height": 200.0
+        }"#;
+        let node: CanvasNode =
+            serde_json::from_str(legacy_node_json).expect("deserialize legacy node");
+        assert!(node.role_id.is_none());
     }
 
     #[test]
