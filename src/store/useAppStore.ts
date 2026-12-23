@@ -18,6 +18,12 @@ import {
   saveWorkspace,
 } from '../lib/workspaceClient';
 import {
+  checkProviderStatus,
+  listProviders,
+  type ProviderInfo,
+} from '../lib/providersClient';
+import { terminalSessions } from '../lib/terminalSessions';
+import {
   createDefaultCamera,
   type CameraState,
   type CanvasNode,
@@ -61,6 +67,8 @@ interface AppState {
   pendingRemoveFloorId: string | null;
   liftedNodeId: string | null;
   dockedNodeId: string | null;
+  providers: ProviderInfo[];
+  providersLoading: boolean;
 
   setReady: (ready: boolean) => void;
   clearError: () => void;
@@ -70,6 +78,8 @@ interface AppState {
   openProject: () => Promise<void>;
   openProjectByPath: (projectRoot: string) => Promise<void>;
   refreshWorktrees: () => Promise<void>;
+  refreshProviders: () => Promise<void>;
+  refreshAgyStatus: () => Promise<void>;
   selectFloor: (floorId: string) => Promise<void>;
   updateFloorCamera: (floorId: string, camera: CameraState) => void;
   setActiveFloorCamera: (camera: CameraState) => void;
@@ -148,6 +158,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   pendingRemoveFloorId: null,
   liftedNodeId: null,
   dockedNodeId: null,
+  providers: [],
+  providersLoading: false,
 
   setReady: (ready) => set({ isReady: ready }),
   clearError: () => set({ error: null }),
@@ -169,9 +181,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   openProjectByPath: async (projectRoot) => {
     cancelPendingWorkspaceSave();
+    const previous = get().workspace;
     set({ isBusy: true, error: null });
     try {
       const workspace = await openWorkspace(projectRoot);
+      if (previous && previous.id !== workspace.id) {
+        terminalSessions.destroyAll();
+      }
       const worktrees = await safeListWorktrees(workspace.projectRoot);
       set({
         workspace,
@@ -182,6 +198,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         liftedNodeId: null,
         dockedNodeId: null,
       });
+      void get().refreshProviders();
     } catch (err) {
       set({ isBusy: false, error: formatErrorMessage(err) });
     }
@@ -194,6 +211,43 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const worktrees = await safeListWorktrees(workspace.projectRoot);
     set({ worktrees });
+  },
+
+  refreshProviders: async () => {
+    set({ providersLoading: true });
+    try {
+      const providers = await listProviders();
+      set({ providers, providersLoading: false });
+    } catch {
+      set({ providersLoading: false });
+    }
+  },
+
+  refreshAgyStatus: async () => {
+    set({ providersLoading: true });
+    try {
+      const status = await checkProviderStatus('agy');
+      set((state) => {
+        const exists = state.providers.some((provider) => provider.id === 'agy');
+        if (!exists) {
+          return { providersLoading: false };
+        }
+        return {
+          providersLoading: false,
+          providers: state.providers.map((provider) =>
+            provider.id === 'agy'
+              ? {
+                  ...provider,
+                  installed: status.state !== 'notInstalled',
+                  status,
+                }
+              : provider,
+          ),
+        };
+      });
+    } catch {
+      set({ providersLoading: false });
+    }
   },
 
   selectFloor: async (floorId) => {
@@ -322,6 +376,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!workspace) {
       return;
     }
+    terminalSessions.destroySession(nodeId);
     const updated = mapActiveFloor(workspace, (floor) => ({
       ...floor,
       nodes: floor.nodes.filter((node) => node.id !== nodeId),
@@ -478,6 +533,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ isBusy: false, error: formatErrorMessage(err) });
       return false;
     }
+    terminalSessions.destroyFloorSessions(target.id);
 
     const remaining = workspace.floors.filter((f) => f.id !== target.id);
     const nextActiveId =

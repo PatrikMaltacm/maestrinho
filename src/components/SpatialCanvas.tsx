@@ -17,7 +17,9 @@ import {
   type ViewportSize,
 } from '../lib/canvasMath';
 import { resolveFloorCwd } from '../lib/floorHelpers';
+import type { ProviderInfo } from '../lib/providersClient';
 import type { CameraState, CanvasNode, Floor } from '../types/workspace';
+import { AgyStatusBadge } from './AgyStatusBadge';
 import { CanvasMinimap } from './CanvasMinimap';
 import {
   CanvasNodeCard,
@@ -30,6 +32,9 @@ interface SpatialCanvasProps {
   error: string | null;
   liftedNodeId: string | null;
   dockedNodeId: string | null;
+  providers?: readonly ProviderInfo[];
+  providersLoading?: boolean;
+  onRefreshProviders?: () => void;
   renderNodeContent?: NodeContentRenderer;
   overlayLayer?: ReactNode;
   onDismissError: () => void;
@@ -63,19 +68,40 @@ function createPlaceholderNode(
   camera: CameraState,
   viewport: ViewportSize,
   existingCount: number,
+  providerKind?: 'agy' | 'shell',
 ): CanvasNode {
   const center = screenToWorld(
     { x: viewport.width / 2, y: viewport.height / 2 },
     camera,
   );
   const offset = (existingCount % 5) * 28;
-  const width = kind === 'note' ? 300 : 420;
-  const height = kind === 'note' ? 220 : 280;
-  const id = `node-${kind}-${Date.now()}-${existingCount}`;
+  const width = kind === 'note' ? 300 : 540;
+  const height = kind === 'note' ? 220 : 340;
+  const id = `node-${providerKind ?? kind}-${Date.now()}-${existingCount}`;
   const title =
     kind === 'note'
       ? `Nota ${existingCount + 1}`
-      : `Terminal ${existingCount + 1}`;
+      : providerKind === 'agy'
+        ? `agy ${existingCount + 1}`
+        : `Shell ${existingCount + 1}`;
+  const provider =
+    kind === 'note'
+      ? null
+      : providerKind === 'agy'
+        ? {
+            kind: 'agy' as const,
+            label: 'Antigravity CLI',
+            command: null,
+            args: [],
+            env: {},
+          }
+        : {
+            kind: 'shell' as const,
+            label: 'Shell nativo',
+            command: null,
+            args: [],
+            env: {},
+          };
 
   return {
     id,
@@ -85,7 +111,7 @@ function createPlaceholderNode(
     y: Math.round(center.y - height / 2 + offset),
     width,
     height,
-    provider: null,
+    provider,
     contentRef: kind === 'note' ? `notes/${id}.md` : null,
     metadata: {},
   };
@@ -97,6 +123,9 @@ export function SpatialCanvas({
   error,
   liftedNodeId,
   dockedNodeId,
+  providers = [],
+  providersLoading = false,
+  onRefreshProviders,
   renderNodeContent,
   overlayLayer,
   onDismissError,
@@ -260,6 +289,14 @@ export function SpatialCanvas({
         return;
       }
 
+      // Let terminals scroll their own buffer when wheel occurs without Ctrl/Meta.
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.closest('[data-terminal-input="true"]')
+      ) {
+        return;
+      }
+
       onCameraChange({
         x: floor.camera.x - event.deltaX,
         y: floor.camera.y - event.deltaY,
@@ -409,6 +446,28 @@ export function SpatialCanvas({
             cabos: {floor.edges.length}
           </span>
           <span className="text-zinc-600">|</span>
+          <AgyStatusBadge
+            providers={providers}
+            loading={providersLoading}
+            onRefresh={onRefreshProviders}
+          />
+          <button
+            type="button"
+            onClick={() =>
+              onAddNode(
+                createPlaceholderNode(
+                  'agent',
+                  floor.camera,
+                  viewport,
+                  floor.nodes.length,
+                  'agy',
+                ),
+              )
+            }
+            className="rounded border border-zinc-700 bg-zinc-950/70 px-2 py-0.5 text-[11px] text-zinc-200 transition hover:border-emerald-500/60 hover:text-emerald-300 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+          >
+            + agy
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -418,12 +477,13 @@ export function SpatialCanvas({
                   floor.camera,
                   viewport,
                   floor.nodes.length,
+                  'shell',
                 ),
               )
             }
             className="rounded border border-zinc-700 bg-zinc-950/70 px-2 py-0.5 text-[11px] text-zinc-200 transition hover:border-sky-500/60 hover:text-sky-300 focus:outline-none focus:ring-1 focus:ring-sky-500/50"
           >
-            + Terminal
+            + Shell
           </button>
           <button
             type="button"

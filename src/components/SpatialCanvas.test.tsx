@@ -183,4 +183,21 @@ describe('SpatialCanvas', () => {
       modal.remove();
     }
   });
+
+  it('nao da pan no canvas com wheel sem Ctrl/Meta dentro de terminal, mas permite zoom com Ctrl', () => {
+    const { props } = renderCanvas({
+      renderNodeContent: () => (
+        <div data-terminal-input="true" data-testid="term-area">
+          terminal
+        </div>
+      ),
+    });
+
+    const termArea = screen.getByTestId('term-area');
+    fireEvent.wheel(termArea, { deltaY: 120 });
+    expect(props.onCameraChange).not.toHaveBeenCalled();
+
+    fireEvent.wheel(termArea, { deltaY: -120, ctrlKey: true });
+    expect(props.onCameraChange).toHaveBeenCalledTimes(1);
+  });
 });

@@ -6,6 +6,7 @@ export interface NodeRenderContext {
   isVisible: boolean;
   isLifted: boolean;
   isDocked: boolean;
+  zoom: number;
 }
 
 export type NodeContentRenderer = (
@@ -194,11 +195,12 @@ export function CanvasNodeCard({
       <div className="min-h-0 flex-1 overflow-hidden">
         {effectiveVisible ? (
           renderContent ? (
-            renderContent(node, {
+            (renderContent(node, {
               isVisible: effectiveVisible,
               isLifted,
               isDocked,
-            })
+              zoom,
+            }) ?? <DefaultNodeContent node={node} />)
           ) : (
             <DefaultNodeContent node={node} />
           )
