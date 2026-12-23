@@ -4,6 +4,10 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::State;
 
 use crate::contracts::{Workspace, WorkspaceError};
+use crate::floors::{
+    FloorCreateRequest, FloorCreateResult, FloorError, FloorManager, FloorPruneResult,
+    FloorRemoveRequest, WorktreeInfo,
+};
 use crate::persistence;
 use crate::providers::{
     LaunchOptions, ProviderAuthStatus, ProviderError, ProviderInfo, ProviderLaunchSpec,
@@ -30,7 +34,7 @@ pub fn workspace_save(project_root: String, workspace: Workspace) -> Result<(), 
 pub fn pty_spawn(
     request: PtySpawnRequest,
     on_output: Channel<InvokeResponseBody>,
-    manager: State<'_, PtyManager>,
+    manager: State<'_, Arc<PtyManager>>,
 ) -> Result<PtySpawnResponse, PtyError> {
     manager.spawn(request, Arc::new(on_output))
 }
@@ -39,7 +43,7 @@ pub fn pty_spawn(
 pub fn pty_write(
     id: String,
     data: String,
-    manager: State<'_, PtyManager>,
+    manager: State<'_, Arc<PtyManager>>,
 ) -> Result<(), PtyError> {
     manager.write(&id, data.as_bytes())
 }
@@ -49,13 +53,13 @@ pub fn pty_resize(
     id: String,
     cols: u16,
     rows: u16,
-    manager: State<'_, PtyManager>,
+    manager: State<'_, Arc<PtyManager>>,
 ) -> Result<(), PtyError> {
     manager.resize(&id, cols, rows)
 }
 
 #[tauri::command]
-pub fn pty_kill(id: String, manager: State<'_, PtyManager>) -> Result<(), PtyError> {
+pub fn pty_kill(id: String, manager: State<'_, Arc<PtyManager>>) -> Result<(), PtyError> {
     manager.kill(&id)
 }
 
@@ -98,4 +102,48 @@ pub fn provider_resolve_login(
     registry: State<'_, Arc<ProviderRegistry>>,
 ) -> Result<ProviderLaunchSpec, ProviderError> {
     registry.resolve_login(&provider_id, &floor_cwd)
+}
+
+#[tauri::command]
+pub async fn floor_list(
+    project_root: String,
+    manager: State<'_, Arc<FloorManager>>,
+) -> Result<Vec<WorktreeInfo>, FloorError> {
+    let mgr = Arc::clone(&*manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.list(&project_root))
+        .await
+        .map_err(|err| FloorError::GitFailed(format!("falha ao listar floors: {err}")))?
+}
+
+#[tauri::command]
+pub async fn floor_create(
+    request: FloorCreateRequest,
+    manager: State<'_, Arc<FloorManager>>,
+) -> Result<FloorCreateResult, FloorError> {
+    let mgr = Arc::clone(&*manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.create(&request))
+        .await
+        .map_err(|err| FloorError::GitFailed(format!("falha ao criar floor: {err}")))?
+}
+
+#[tauri::command]
+pub async fn floor_remove(
+    request: FloorRemoveRequest,
+    manager: State<'_, Arc<FloorManager>>,
+) -> Result<FloorPruneResult, FloorError> {
+    let mgr = Arc::clone(&*manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.remove(&request))
+        .await
+        .map_err(|err| FloorError::GitFailed(format!("falha ao remover floor: {err}")))?
+}
+
+#[tauri::command]
+pub async fn floor_prune(
+    project_root: String,
+    manager: State<'_, Arc<FloorManager>>,
+) -> Result<FloorPruneResult, FloorError> {
+    let mgr = Arc::clone(&*manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.prune(&project_root))
+        .await
+        .map_err(|err| FloorError::GitFailed(format!("falha ao podar floors: {err}")))?
 }
