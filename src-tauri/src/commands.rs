@@ -5,6 +5,10 @@ use tauri::State;
 
 use crate::contracts::{Workspace, WorkspaceError};
 use crate::persistence;
+use crate::providers::{
+    LaunchOptions, ProviderAuthStatus, ProviderError, ProviderInfo, ProviderLaunchSpec,
+    ProviderRegistry,
+};
 use crate::pty::{PtyError, PtyManager, PtySpawnRequest, PtySpawnResponse};
 
 #[tauri::command]
@@ -53,4 +57,45 @@ pub fn pty_resize(
 #[tauri::command]
 pub fn pty_kill(id: String, manager: State<'_, PtyManager>) -> Result<(), PtyError> {
     manager.kill(&id)
+}
+
+#[tauri::command]
+pub async fn providers_list(
+    registry: State<'_, Arc<ProviderRegistry>>,
+) -> Result<Vec<ProviderInfo>, ProviderError> {
+    let reg = Arc::clone(&*registry);
+    tauri::async_runtime::spawn_blocking(move || reg.list())
+        .await
+        .map_err(|err| ProviderError::InvalidOption(format!("falha ao listar providers: {err}")))
+}
+
+#[tauri::command]
+pub async fn provider_check_status(
+    provider_id: String,
+    registry: State<'_, Arc<ProviderRegistry>>,
+) -> Result<ProviderAuthStatus, ProviderError> {
+    let reg = Arc::clone(&*registry);
+    tauri::async_runtime::spawn_blocking(move || reg.check_status(&provider_id))
+        .await
+        .map_err(|err| ProviderError::InvalidOption(format!("falha ao checar status: {err}")))?
+}
+
+#[tauri::command]
+pub fn provider_resolve_launch(
+    provider_id: String,
+    floor_cwd: String,
+    options: Option<LaunchOptions>,
+    registry: State<'_, Arc<ProviderRegistry>>,
+) -> Result<ProviderLaunchSpec, ProviderError> {
+    let opts = options.unwrap_or_default();
+    registry.resolve_launch(&provider_id, &floor_cwd, &opts)
+}
+
+#[tauri::command]
+pub fn provider_resolve_login(
+    provider_id: String,
+    floor_cwd: String,
+    registry: State<'_, Arc<ProviderRegistry>>,
+) -> Result<ProviderLaunchSpec, ProviderError> {
+    registry.resolve_login(&provider_id, &floor_cwd)
 }
