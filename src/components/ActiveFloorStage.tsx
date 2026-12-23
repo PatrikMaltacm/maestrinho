@@ -159,6 +159,7 @@ export function ActiveFloorStage({
       }}
       floatingLayer={
         <PromptComposer
+          key={`${floor.id}:${floorRoot}`}
           floorId={floor.id}
           floorRoot={floorRoot}
           nodes={floor.nodes}
