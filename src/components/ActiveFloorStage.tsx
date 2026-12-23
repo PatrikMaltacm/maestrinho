@@ -1,4 +1,5 @@
 import { SpatialCanvas } from './SpatialCanvas';
+import { TerminalNode } from './TerminalNode';
 import { useAppStore } from '../store/useAppStore';
 import type { Floor } from '../types/workspace';
 
@@ -17,6 +18,9 @@ export function ActiveFloorStage({
 }: ActiveFloorStageProps) {
   const liftedNodeId = useAppStore((state) => state.liftedNodeId);
   const dockedNodeId = useAppStore((state) => state.dockedNodeId);
+  const providers = useAppStore((state) => state.providers);
+  const providersLoading = useAppStore((state) => state.providersLoading);
+  const refreshProviders = useAppStore((state) => state.refreshProviders);
   const setActiveFloorCamera = useAppStore(
     (state) => state.setActiveFloorCamera,
   );
@@ -35,6 +39,28 @@ export function ActiveFloorStage({
       error={error}
       liftedNodeId={liftedNodeId}
       dockedNodeId={dockedNodeId}
+      providers={providers}
+      providersLoading={providersLoading}
+      onRefreshProviders={() => void refreshProviders()}
+      renderNodeContent={(node, ctx) => {
+        if (node.kind === 'terminal' || node.kind === 'agent') {
+          return (
+            <TerminalNode
+              projectRoot={projectRoot}
+              floor={floor}
+              node={node}
+              zoom={ctx.zoom}
+              isVisible={ctx.isVisible}
+              isLifted={ctx.isLifted}
+              isDocked={ctx.isDocked}
+              providers={providers}
+              providersLoading={providersLoading}
+              onRefreshProviders={() => void refreshProviders()}
+            />
+          );
+        }
+        return null;
+      }}
       onDismissError={onDismissError}
       onCameraChange={setActiveFloorCamera}
       onAddNode={addCanvasNode}

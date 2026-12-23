@@ -26,6 +26,25 @@ vi.mock('./lib/floorsClient', async () => {
   };
 });
 
+vi.mock('./components/TerminalNode', () => ({
+  TerminalNode: ({ node }: { node: { id: string } }) => (
+    <div data-testid={`mock-terminal-${node.id}`} data-terminal-input="true">
+      terminal
+    </div>
+  ),
+}));
+
+vi.mock('./lib/providersClient', async () => {
+  const actual = await vi.importActual<typeof import('./lib/providersClient')>(
+    './lib/providersClient',
+  );
+  return {
+    ...actual,
+    listProviders: vi.fn(async () => []),
+    checkProviderStatus: vi.fn(async () => ({ state: 'notInstalled' })),
+  };
+});
+
 const mockedPick = vi.mocked(workspaceClient.pickProjectRoot);
 const mockedOpen = vi.mocked(workspaceClient.openWorkspace);
 const mockedSave = vi.mocked(workspaceClient.saveWorkspace);
