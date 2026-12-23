@@ -1,0 +1,29 @@
+# Security Policy
+
+## Supported Versions
+
+| Version | Supported |
+| --- | --- |
+| `0.1.x` | Yes |
+
+## Reporting a Vulnerability
+
+Please **do not** report security vulnerabilities through public GitHub issues.
+
+Instead, report them privately using **GitHub Security Advisories** on this repository:
+
+1. Go to the repository **Security** tab on GitHub.
+2. Click **Report a vulnerability** (Private Vulnerability Reporting).
+3. Include a clear description, reproduction steps, affected version/OS, and potential impact.
+
+We will acknowledge your report as soon as possible and coordinate a fix before any public disclosure.
+
+## Security Architecture Highlights
+
+maestrinho is designed around local-first execution and strict isolation boundaries:
+
+- **Ephemeral Broker Authentication:** `MAESTRINHO_TOKEN` is generated per session, injected only into the spawned PTY environment, stripped from caller-supplied env maps (`sanitize_broker_env`), revoked when the session exits, and never written to MCP config files or logs.
+- **Cable ACL Enforcement:** Agents can only communicate with peers explicitly authorized by canvas cables (respecting directionality, manual approval gates, hop limits, rate limits, and pause state).
+- **Strict Content Security Policy (CSP):** WebView asset loading is restricted via `app.security.csp` in `src-tauri/tauri.conf.json`, explicitly permitting only local Tauri IPC protocols (`ipc:`, `http://ipc.localhost`, `https://ipc.localhost`) and styles required by `xterm.js`.
+- **Safe Process Execution:** External CLI providers and `.cmd`/`.bat` shims validate arguments and reject shell metacharacters and control newlines.
+- **Filesystem Containment:** Project state, notes, roles, and broker Blackboard files under `.maestrinho/` validate against path traversal and NTFS junctions/symlinks escaping the project root.
