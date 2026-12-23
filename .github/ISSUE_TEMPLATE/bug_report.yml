@@ -1,0 +1,69 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in maestrinho.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! For security vulnerabilities, please follow [SECURITY.md](../../blob/main/SECURITY.md) instead of opening a public issue.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: A clear and concise description of what the bug is.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Exact steps to reproduce the behavior.
+      placeholder: |
+        1. Open maestrinho and select a project
+        2. Create a terminal card using ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Describe what you expected to happen and what actually happened.
+    validations:
+      required: true
+
+  - type: input
+    id: os-version
+    attributes:
+      label: OS & App Version / Build
+      description: e.g. Windows 11 24H2, installed release 0.1.0 (or `npx tauri dev` at commit ...)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: provider
+    attributes:
+      label: CLI Provider (if applicable)
+      options:
+        - Not applicable
+        - Antigravity CLI (agy)
+        - Claude Code
+        - Codex
+        - Gemini CLI
+        - OpenCode
+        - Shell (PowerShell / cmd / bash)
+        - Custom
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Screenshots
+      description: Paste any relevant error messages, terminal output, or attach screenshots. Remember to redact secrets or tokens.
+    validations:
+      required: false

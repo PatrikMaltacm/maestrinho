@@ -1,7 +1,10 @@
 [package]
 name = "maestrinho"
 version = "0.1.0"
-description = "Orquestrador espacial de agentes e terminais"
+description = "Spatial desktop orchestrator for AI coding agents and local terminals"
+license = "MIT"
+repository = "https://github.com/PatrikMaltacm/maestrinho"
+homepage = "https://github.com/PatrikMaltacm/maestrinho"
 edition = "2021"
 default-run = "maestrinho"
 

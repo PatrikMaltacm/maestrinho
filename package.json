@@ -2,6 +2,16 @@
   "name": "maestrinho",
   "private": true,
   "version": "0.1.0",
+  "description": "Spatial desktop orchestrator for AI coding agents and local terminals",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PatrikMaltacm/maestrinho.git"
+  },
+  "homepage": "https://github.com/PatrikMaltacm/maestrinho",
+  "bugs": {
+    "url": "https://github.com/PatrikMaltacm/maestrinho/issues"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
