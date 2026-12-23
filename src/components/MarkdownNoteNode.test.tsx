@@ -116,7 +116,8 @@ describe('MarkdownNoteNode', () => {
 
     // Edição local marca dirty e gera conflito se agente alterar antes de salvar.
     fireEvent.change(editor, { target: { value: '# Editado pela UI' } });
-    expect(screen.getByTestId('note-status-note-1')).toHaveTextContent(
+    expect(screen.getByTestId('note-status-note-1')).toHaveAttribute(
+      'aria-label',
       'Não salvo',
     );
 
@@ -249,7 +250,8 @@ describe('MarkdownNoteNode', () => {
       });
       await Promise.resolve();
     });
-    expect(screen.getByTestId('note-status-note-1')).toHaveTextContent(
+    expect(screen.getByTestId('note-status-note-1')).toHaveAttribute(
+      'aria-label',
       'Não salvo',
     );
 

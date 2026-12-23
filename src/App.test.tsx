@@ -213,8 +213,32 @@ describe('App — seleção de projeto e Floors Lite', () => {
 
     render(<App />);
 
+    // Validar nova arquitetura visual Maestri: sidebar exclusiva de Floors + barra central de criação
+    const sidebar = screen.getByTestId('workspace-sidebar');
+    const toolbar = screen.getByTestId('canvas-top-toolbar');
+    expect(sidebar).toBeInTheDocument();
+    expect(toolbar).toBeInTheDocument();
+    expect(toolbar).toContainElement(
+      screen.getByRole('button', { name: 'Novo terminal agy' }),
+    );
+    expect(toolbar).toContainElement(
+      screen.getByRole('button', { name: 'Novo terminal Shell' }),
+    );
+    expect(toolbar).toContainElement(
+      screen.getByRole('button', { name: 'Nova nota Markdown' }),
+    );
+    expect(sidebar).not.toContainElement(
+      screen.getByRole('button', { name: 'Novo terminal agy' }),
+    );
+
+    // Toggle recolher/expandir sidebar
+    fireEvent.click(screen.getByRole('button', { name: 'Recolher barra lateral' }));
+    expect(sidebar).toHaveAttribute('data-collapsed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Expandir barra lateral' }));
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false');
+
     // Abrir modal e testar validação de branch inválida
-    fireEvent.click(screen.getByRole('button', { name: '+ Novo Floor' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Novo Floor' }));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Nome do Floor'), {
@@ -255,7 +279,7 @@ describe('App — seleção de projeto e Floors Lite', () => {
       );
     });
     expect(screen.getByTestId('canvas-zoom-label')).toHaveTextContent('100%');
-    expect(screen.getByText('nós: 0')).toBeInTheDocument();
+    expect(screen.getByTestId('canvas-node-count')).toHaveTextContent('0');
 
     // Alternar para Ground Floor e confirmar que câmera/nós foram preservados
     fireEvent.click(screen.getByRole('button', { name: /Ground Floor/ }));
@@ -265,7 +289,7 @@ describe('App — seleção de projeto e Floors Lite', () => {
       );
     });
     expect(screen.getByTestId('canvas-zoom-label')).toHaveTextContent('150%');
-    expect(screen.getByText('nós: 1')).toBeInTheDocument();
+    expect(screen.getByTestId('canvas-node-count')).toHaveTextContent('1');
 
     // Remover Floor Auth exige confirmação explícita
     fireEvent.click(

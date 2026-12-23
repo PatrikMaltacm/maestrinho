@@ -213,13 +213,14 @@ export function TerminalNode({
       className="flex h-full w-full flex-col bg-zinc-950"
     >
       {(isAgy || snapshot.status === 'error' || snapshot.status === 'exited') && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/70 px-2.5 py-1 text-[10px]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-zinc-900/60 px-2 py-1 text-[10px]">
           <div className="flex items-center gap-2">
             {isAgy && (
               <AgyStatusBadge
                 providers={providers}
                 loading={providersLoading}
                 onRefresh={onRefreshProviders}
+                tooltipSide="bottom"
               />
             )}
             {snapshot.status === 'error' && snapshot.error && (
@@ -228,7 +229,7 @@ export function TerminalNode({
               </span>
             )}
             {snapshot.status === 'exited' && (
-              <span className="text-zinc-400">
+              <span className="text-zinc-500">
                 Encerrado (código {snapshot.exitCode ?? '?'})
               </span>
             )}
@@ -239,7 +240,7 @@ export function TerminalNode({
               <button
                 type="button"
                 onClick={handleStartAgyLogin}
-                className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 font-medium text-amber-200 transition hover:bg-amber-500/25"
+                className="rounded-md border border-white/15 bg-white/[0.06] px-2 py-0.5 font-medium text-zinc-100 transition hover:bg-white/[0.12]"
               >
                 Fazer login (agy login)
               </button>
@@ -248,7 +249,7 @@ export function TerminalNode({
               <button
                 type="button"
                 onClick={handleRestart}
-                className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-zinc-200 transition hover:bg-zinc-700"
+                className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 text-zinc-200 transition hover:bg-white/[0.08]"
               >
                 Reiniciar
               </button>

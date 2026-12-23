@@ -21,6 +21,7 @@ import { formatErrorMessage } from '../lib/floorHelpers';
 import { isNoteError, readNote } from '../lib/notesClient';
 import { terminalSessions } from '../lib/terminalSessions';
 import type { CanvasNode } from '../types/workspace';
+import { IconTooltip } from './IconTooltip';
 
 interface PromptComposerProps {
   floorId: string;
@@ -487,7 +488,7 @@ export function PromptComposer({
       data-composer-overlay-open={mentionOpen || gateOpen ? 'true' : undefined}
       onKeyDown={handleContainerKeyDown}
       onPointerDown={(event) => event.stopPropagation()}
-      className="pointer-events-auto absolute bottom-3 left-1/2 z-30 w-[min(560px,calc(100%-440px))] min-w-[300px] -translate-x-1/2"
+      className="pointer-events-auto absolute bottom-3 left-1/2 z-30 w-[min(560px,calc(100%-360px))] min-w-[280px] -translate-x-1/2"
     >
       {/* @mention autocomplete popup */}
       {mentionOpen && (
@@ -628,52 +629,63 @@ export function PromptComposer({
 
       {/* Minimalist floating composer bar */}
       <div className="flex items-end gap-1.5 rounded-xl border border-zinc-800/90 bg-zinc-900/90 px-2 py-1.5 shadow-2xl backdrop-blur-sm">
-        <button
-          type="button"
-          title={
+        <IconTooltip
+          label={
             gatedMessages.length > 0
-              ? `Gate manual: ${gatedMessages.length} aguardando aprovação`
+              ? `Gate manual (${gatedMessages.length})`
               : 'Gate manual'
           }
-          aria-label="Abrir fila de gate manual"
-          aria-expanded={gateOpen}
-          onClick={() => {
-            const next = !gateOpen;
-            setGateOpen(next);
-            if (next) {
-              setMentionDismissed(true);
-              void onRefreshBroker();
+          side="top"
+        >
+          <button
+            type="button"
+            title={
+              gatedMessages.length > 0
+                ? `Gate manual: ${gatedMessages.length} aguardando aprovação`
+                : 'Gate manual'
             }
-          }}
-          className={`relative flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[11px] transition ${
-            gatedMessages.length > 0
-              ? 'text-zinc-100 hover:bg-zinc-800'
-              : 'text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200'
-          }`}
-        >
-          <GateIcon />
-          {gatedMessages.length > 0 && (
-            <>
-              <span
-                className="h-1.5 w-1.5 rounded-full bg-amber-400"
-                aria-hidden="true"
-              />
-              <span className="font-mono text-[10px] tabular-nums text-zinc-200">
-                {gatedMessages.length}
-              </span>
-            </>
-          )}
-        </button>
+            aria-label="Abrir fila de gate manual"
+            aria-expanded={gateOpen}
+            onClick={() => {
+              const next = !gateOpen;
+              setGateOpen(next);
+              if (next) {
+                setMentionDismissed(true);
+                void onRefreshBroker();
+              }
+            }}
+            className={`relative flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[11px] transition ${
+              gatedMessages.length > 0
+                ? 'text-zinc-100 hover:bg-white/[0.08]'
+                : 'text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200'
+            }`}
+          >
+            <GateIcon />
+            {gatedMessages.length > 0 && (
+              <>
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-amber-400"
+                  aria-hidden="true"
+                />
+                <span className="font-mono text-[10px] tabular-nums text-zinc-200">
+                  {gatedMessages.length}
+                </span>
+              </>
+            )}
+          </button>
+        </IconTooltip>
 
-        <button
-          type="button"
-          title="Mencionar terminal ou nota (@)"
-          aria-label="Inserir menção @"
-          onClick={handleOpenMentionPicker}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-        >
-          <AtIcon />
-        </button>
+        <IconTooltip label="Mencionar @terminal ou @nota" side="top">
+          <button
+            type="button"
+            title="Mencionar terminal ou nota (@)"
+            aria-label="Inserir menção @"
+            onClick={handleOpenMentionPicker}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100"
+          >
+            <AtIcon />
+          </button>
+        </IconTooltip>
 
         <textarea
           ref={textareaRef}
@@ -711,16 +723,18 @@ export function PromptComposer({
           </select>
         )}
 
-        <button
-          type="button"
-          disabled={sending || !text.trim()}
-          title="Enviar (Enter)"
-          aria-label="Enviar prompt"
-          onClick={() => void handleSend()}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-950 transition hover:bg-white disabled:bg-zinc-800 disabled:text-zinc-500"
-        >
-          <SendIcon />
-        </button>
+        <IconTooltip label="Enviar (Enter)" side="top">
+          <button
+            type="button"
+            disabled={sending || !text.trim()}
+            title="Enviar (Enter)"
+            aria-label="Enviar prompt"
+            onClick={() => void handleSend()}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-950 transition hover:bg-white disabled:bg-zinc-800 disabled:text-zinc-500"
+          >
+            <SendIcon />
+          </button>
+        </IconTooltip>
       </div>
     </div>
   );

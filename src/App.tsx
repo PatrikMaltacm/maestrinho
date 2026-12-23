@@ -2,8 +2,8 @@ import { useEffect } from 'react';
 import { ActiveFloorStage } from './components/ActiveFloorStage';
 import { CreateFloorModal } from './components/CreateFloorModal';
 import { EmptyWorkspaceView } from './components/EmptyWorkspaceView';
-import { FloorsBar } from './components/FloorsBar';
 import { RemoveFloorDialog } from './components/RemoveFloorDialog';
+import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import {
   cancelPendingWorkspaceSave,
   clearAllEdgePulseTimers,
@@ -57,8 +57,8 @@ export default function App() {
     : undefined;
 
   return (
-    <div className="flex h-screen flex-col bg-zinc-950 text-zinc-100">
-      <FloorsBar
+    <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
+      <WorkspaceSidebar
         workspace={workspace}
         worktrees={worktrees}
         isBusy={isBusy}
@@ -68,14 +68,16 @@ export default function App() {
         onRequestRemoveFloor={(floorId) => requestRemoveFloor(floorId)}
       />
 
-      {activeFloor && (
-        <ActiveFloorStage
-          projectRoot={workspace.projectRoot}
-          floor={activeFloor}
-          error={createFloorOpen || pendingRemoveFloor ? null : error}
-          onDismissError={clearError}
-        />
-      )}
+      <main className="flex min-w-0 flex-1 overflow-hidden">
+        {activeFloor && (
+          <ActiveFloorStage
+            projectRoot={workspace.projectRoot}
+            floor={activeFloor}
+            error={createFloorOpen || pendingRemoveFloor ? null : error}
+            onDismissError={clearError}
+          />
+        )}
+      </main>
 
       {createFloorOpen && (
         <CreateFloorModal
