@@ -1,6 +1,7 @@
 pub mod protocol;
 pub mod store;
 pub mod transport;
+pub mod wakeup;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -293,6 +294,71 @@ impl MessageBroker {
             guard.tokens.remove(&node_id);
             guard.node_statuses.remove(&node_id);
         }
+    }
+
+    pub fn session_id_for_node(&self, node_id: &str) -> Option<String> {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .session_to_node
+            .iter()
+            .find(|(_, n)| n.as_str() == node_id)
+            .map(|(sid, _)| sid.clone())
+    }
+
+    pub fn node_explicit_status(&self, node_id: &str) -> Option<AgentNodeStatus> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .node_statuses
+            .get(node_id)
+            .copied()
+    }
+
+    pub fn pending_deliverable_messages(&self) -> Vec<MessageEnvelope> {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.state.paused_global {
+            return Vec::new();
+        }
+        guard
+            .state
+            .messages
+            .iter()
+            .filter(|m| {
+                m.ack_status == AckStatus::Queued
+                    && !guard.state.paused_floors.contains(&m.floor_id)
+                    && !guard.state.paused_cables.contains(&m.cable_id)
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn mark_delivered(&self, message_id: &str) -> Result<MessageEnvelope, BrokerError> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let project_root = guard.project_root.clone();
+        let idx = guard
+            .state
+            .messages
+            .iter()
+            .position(|m| m.id == message_id)
+            .ok_or_else(|| BrokerError::NotFound(message_id.to_string()))?;
+
+        if guard.state.messages[idx].ack_status != AckStatus::Queued {
+            return Err(BrokerError::InvalidTransition(format!(
+                "mensagem '{message_id}' não está em queued"
+            )));
+        }
+
+        let updated = {
+            let msg = &mut guard.state.messages[idx];
+            msg.ack_status = AckStatus::Delivered;
+            msg.updated_at = utc_now_rfc3339();
+            msg.clone()
+        };
+
+        if let Some(ref root) = project_root {
+            save_broker_state(root, &guard.state)?;
+        }
+        Ok(updated)
     }
 
     pub fn revoke_floor_tokens(&self, floor_id: &str) {
