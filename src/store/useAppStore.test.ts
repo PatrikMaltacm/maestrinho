@@ -827,4 +827,44 @@ describe('useAppStore', () => {
       }),
     );
   });
+
+  it('atualiza roleId do no com validacao e persistencia debounced', async () => {
+    vi.useFakeTimers();
+    const ws = makeWorkspace();
+    ws.floors[0]!.nodes = [
+      {
+        id: 'n1',
+        title: 'QA',
+        kind: 'agent',
+        x: 0,
+        y: 0,
+        width: 480,
+        height: 320,
+        provider: null,
+        contentRef: null,
+        metadata: {},
+      },
+    ];
+    useAppStore.setState({ workspace: ws });
+    mockedSave.mockResolvedValue(undefined);
+
+    expect(useAppStore.getState().updateCanvasNodeRole('n1', '../evil').ok).toBe(false);
+    expect(useAppStore.getState().updateCanvasNodeRole('n1', 'QA').ok).toBe(false);
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
+    expect(mockedSave).not.toHaveBeenCalled();
+
+    expect(useAppStore.getState().updateCanvasNodeRole('n1', 'qa-senior')).toEqual({
+      ok: true,
+    });
+    expect(useAppStore.getState().workspace?.floors[0]?.nodes[0]?.roleId).toBe(
+      'qa-senior',
+    );
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
+    expect(mockedSave).toHaveBeenCalledTimes(1);
+
+    expect(useAppStore.getState().updateCanvasNodeRole('n1', null)).toEqual({
+      ok: true,
+    });
+    expect(useAppStore.getState().workspace?.floors[0]?.nodes[0]?.roleId).toBeNull();
+  });
 });

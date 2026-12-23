@@ -90,6 +90,8 @@ impl ProviderLaunchSpec {
         PtySpawnRequest {
             id,
             node_id: None,
+            role_id: None,
+            project_root: None,
             floor_id,
             command: Some(self.command),
             args: self.args,

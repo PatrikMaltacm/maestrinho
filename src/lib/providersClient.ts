@@ -72,6 +72,8 @@ export function toPtySpawnRequest(
   extras?: {
     id?: string | null;
     nodeId?: string | null;
+    roleId?: string | null;
+    projectRoot?: string | null;
     cols?: number | null;
     rows?: number | null;
   },
@@ -79,6 +81,10 @@ export function toPtySpawnRequest(
   return {
     id: extras?.id ?? null,
     nodeId: extras?.nodeId ?? null,
+    ...(extras?.roleId !== undefined ? { roleId: extras.roleId } : {}),
+    ...(extras?.projectRoot !== undefined
+      ? { projectRoot: extras.projectRoot }
+      : {}),
     floorId,
     command: spec.command,
     args: spec.args,

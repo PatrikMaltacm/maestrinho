@@ -102,6 +102,8 @@ export function TerminalNode({
     const spec = await resolveProviderLaunch(providerId, floorCwd);
     return toPtySpawnRequest(spec, floor.id, {
       nodeId: node.id,
+      roleId: node.roleId ?? null,
+      projectRoot,
       cols: 80,
       rows: 24,
     });
@@ -111,6 +113,8 @@ export function TerminalNode({
     const spec = await resolveProviderLogin(providerId, floorCwd);
     return toPtySpawnRequest(spec, floor.id, {
       nodeId: node.id,
+      roleId: node.roleId ?? null,
+      projectRoot,
       cols: 80,
       rows: 24,
     });

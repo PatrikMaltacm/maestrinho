@@ -21,6 +21,8 @@ export interface PtyError {
 export interface PtySpawnRequest {
   id?: string | null;
   nodeId?: string | null;
+  roleId?: string | null;
+  projectRoot?: string | null;
   floorId: string;
   command?: string | null;
   args?: string[];

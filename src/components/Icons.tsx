@@ -239,3 +239,12 @@ export function BranchIcon({ className = 'h-3 w-3' }: IconProps) {
     </svg>
   );
 }
+
+export function RoleIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M8 2l5 2v4c0 3.2-2.2 5.4-5 6.4C5.2 13.4 3 11.2 3 8V4l5-2z" />
+      <path d="M6.2 8l1.2 1.3 2.5-2.6" />
+    </svg>
+  );
+}

@@ -111,6 +111,7 @@ describe('CreateTerminalModal', () => {
     expect(onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'codex', kind: 'codex' }),
       'QA Revisor',
+      null,
     );
   });
 
@@ -160,6 +161,45 @@ describe('CreateTerminalModal', () => {
     expect(onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'shell' }),
       'a'.repeat(80),
+      null,
+    );
+  });
+
+  it('permite selecionar role opcional e envia roleId no submit', () => {
+    const onSubmit = vi.fn();
+    render(
+      <CreateTerminalModal
+        initialProviderId="claude"
+        floorRoot={'D:\\Repo'}
+        providers={sampleProviders}
+        providersLoading={false}
+        existingNodeCount={0}
+        roles={[
+          {
+            schemaVersion: 1,
+            id: 'qa-reviewer',
+            name: 'QA Reviewer',
+            description: 'Revisa PRs',
+            systemPrompt: '',
+            defaultProvider: null,
+            defaultModel: null,
+            allowedTools: [],
+            tags: [],
+          },
+        ]}
+        onCancel={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    fireEvent.change(screen.getByTestId('terminal-modal-role-select'), {
+      target: { value: 'qa-reviewer' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Criar' }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'claude' }),
+      'Claude 1',
+      'qa-reviewer',
     );
   });
 

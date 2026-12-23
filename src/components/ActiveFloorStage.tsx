@@ -1,11 +1,13 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { MarkdownNoteNode } from './MarkdownNoteNode';
 import { PromptComposer } from './PromptComposer';
+import { RolesModal } from './RolesModal';
 import { SpatialCanvas } from './SpatialCanvas';
 import { TerminalNode } from './TerminalNode';
 import { syncBrokerTopology } from '../lib/brokerClient';
 import { formatErrorMessage, resolveFloorCwd } from '../lib/floorHelpers';
 import { createNote, isNoteError } from '../lib/notesClient';
+import { listRoles, type AgentRole } from '../lib/rolesClient';
 import { useAppStore } from '../store/useAppStore';
 import type { CanvasNode, Floor } from '../types/workspace';
 
@@ -61,6 +63,33 @@ export function ActiveFloorStage({
   const toggleLiftNode = useAppStore((state) => state.toggleLiftNode);
 
   const floorRoot = resolveFloorCwd(projectRoot, floor.workdir);
+  const [roles, setRoles] = useState<AgentRole[]>([]);
+  const [rolesModalOpen, setRolesModalOpen] = useState(false);
+
+  const refreshRoles = useCallback(async () => {
+    try {
+      const loaded = await listRoles(projectRoot);
+      setRoles(loaded);
+    } catch {
+      // Roles IPC may be unavailable outside the Tauri runtime.
+    }
+  }, [projectRoot]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listRoles(projectRoot)
+      .then((loaded) => {
+        if (!cancelled) {
+          setRoles(loaded);
+        }
+      })
+      .catch(() => {
+        // Roles IPC may be unavailable outside the Tauri runtime.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectRoot]);
 
   // Keep Broker ACL topology synced with the active Floor without noisy errors in browser dev/tests.
   useEffect(() => {
@@ -118,17 +147,20 @@ export function ActiveFloorStage({
   };
 
   return (
-    <SpatialCanvas
-      projectRoot={projectRoot}
-      floor={floor}
-      error={error}
-      liftedNodeId={liftedNodeId}
-      dockedNodeId={dockedNodeId}
-      selectedEdgeId={selectedEdgeId}
-      edgeTraffic={edgeTraffic}
-      providers={providers}
-      providersLoading={providersLoading}
-      onRefreshProviders={() => void refreshProviders()}
+    <>
+      <SpatialCanvas
+        projectRoot={projectRoot}
+        floor={floor}
+        error={error}
+        liftedNodeId={liftedNodeId}
+        dockedNodeId={dockedNodeId}
+        selectedEdgeId={selectedEdgeId}
+        edgeTraffic={edgeTraffic}
+        providers={providers}
+        providersLoading={providersLoading}
+        roles={roles}
+        onRefreshProviders={() => void refreshProviders()}
+        onOpenRoles={() => setRolesModalOpen(true)}
       renderNodeContent={(node, ctx) => {
         if (node.kind === 'terminal' || node.kind === 'agent') {
           return (
@@ -192,5 +224,15 @@ export function ActiveFloorStage({
       onSetDockedNode={setDockedNode}
       onToggleLiftNode={toggleLiftNode}
     />
+      {rolesModalOpen && (
+        <RolesModal
+          projectRoot={projectRoot}
+          floorRoot={floorRoot}
+          roles={roles}
+          onRolesChanged={refreshRoles}
+          onClose={() => setRolesModalOpen(false)}
+        />
+      )}
+    </>
   );
 }
