@@ -50,6 +50,8 @@ export type PtyFrame =
   | { type: 'data'; bytes: Uint8Array }
   | { type: 'exit'; event: PtyExitEvent };
 
+export type PtyRawPayload = ArrayBuffer | ArrayBufferView | number[];
+
 const PTY_ERROR_CODES: ReadonlySet<string> = new Set<PtyErrorCode>([
   'invalidSessionId',
   'alreadyExists',
@@ -76,12 +78,33 @@ export function isPtyError(value: unknown): value is PtyError {
   );
 }
 
+function toUint8Array(payload: unknown): Uint8Array | null {
+  if (payload instanceof ArrayBuffer) {
+    return new Uint8Array(payload);
+  }
+  if (ArrayBuffer.isView(payload)) {
+    return new Uint8Array(
+      payload.buffer,
+      payload.byteOffset,
+      payload.byteLength,
+    );
+  }
+  if (Array.isArray(payload)) {
+    return Uint8Array.from(payload);
+  }
+  return null;
+}
+
 /**
  * Decodes a tagged raw frame delivered by the dedicated Tauri PTY Channel.
- * Data frames return a zero-copy Uint8Array view preserving exact UTF-8/ANSI bytes.
+ * Data frames return a zero-copy Uint8Array view for binary payloads (or a byte array copy
+ * when Tauri falls back to JSON postMessage delivery), preserving exact UTF-8/ANSI bytes.
  */
-export function decodePtyFrame(buffer: ArrayBuffer): PtyFrame | null {
-  const view = new Uint8Array(buffer);
+export function decodePtyFrame(payload: PtyRawPayload): PtyFrame | null {
+  const view = toUint8Array(payload);
+  if (!view) {
+    return null;
+  }
   const tag = view[0];
   if (tag === undefined) {
     return null;
@@ -119,13 +142,11 @@ export async function ptySpawn(
   request: PtySpawnRequest,
   onFrame: (frame: PtyFrame) => void,
 ): Promise<PtySpawnResponse> {
-  const onOutput = new Channel<ArrayBuffer>();
+  const onOutput = new Channel<PtyRawPayload>();
   onOutput.onmessage = (payload) => {
-    if (payload instanceof ArrayBuffer) {
-      const frame = decodePtyFrame(payload);
-      if (frame) {
-        onFrame(frame);
-      }
+    const frame = decodePtyFrame(payload);
+    if (frame) {
+      onFrame(frame);
     }
   };
 
