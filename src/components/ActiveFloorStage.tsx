@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MarkdownNoteNode } from './MarkdownNoteNode';
 import { PromptComposer } from './PromptComposer';
 import { RolesModal } from './RolesModal';
@@ -65,30 +65,54 @@ export function ActiveFloorStage({
   const floorRoot = resolveFloorCwd(projectRoot, floor.workdir);
   const [roles, setRoles] = useState<AgentRole[]>([]);
   const [rolesModalOpen, setRolesModalOpen] = useState(false);
+  const activeProjectRootRef = useRef(projectRoot);
+  const rolesReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeProjectRootRef.current = projectRoot;
+  }, [projectRoot]);
 
   const refreshRoles = useCallback(async () => {
+    const reqRoot = projectRoot;
+    const reqSeq = ++rolesReqSeqRef.current;
     try {
-      const loaded = await listRoles(projectRoot);
-      setRoles(loaded);
+      const loaded = await listRoles(reqRoot);
+      if (
+        mountedRef.current &&
+        activeProjectRootRef.current === reqRoot &&
+        rolesReqSeqRef.current === reqSeq
+      ) {
+        setRoles(loaded);
+      }
     } catch {
       // Roles IPC may be unavailable outside the Tauri runtime.
     }
   }, [projectRoot]);
 
   useEffect(() => {
-    let cancelled = false;
-    void listRoles(projectRoot)
+    const reqRoot = projectRoot;
+    const reqSeq = ++rolesReqSeqRef.current;
+    void listRoles(reqRoot)
       .then((loaded) => {
-        if (!cancelled) {
+        if (
+          mountedRef.current &&
+          activeProjectRootRef.current === reqRoot &&
+          rolesReqSeqRef.current === reqSeq
+        ) {
           setRoles(loaded);
         }
       })
       .catch(() => {
         // Roles IPC may be unavailable outside the Tauri runtime.
       });
-    return () => {
-      cancelled = true;
-    };
   }, [projectRoot]);
 
   // Keep Broker ACL topology synced with the active Floor without noisy errors in browser dev/tests.
@@ -226,6 +250,7 @@ export function ActiveFloorStage({
     />
       {rolesModalOpen && (
         <RolesModal
+          key={`${projectRoot}:${floorRoot}`}
           projectRoot={projectRoot}
           floorRoot={floorRoot}
           roles={roles}

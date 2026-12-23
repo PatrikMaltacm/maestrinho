@@ -412,6 +412,10 @@ pub fn role_save(project_root: &str, role: &AgentRole) -> Result<AgentRole, Role
         &format!(".maestrinho/roles/{}.json", normalized.id),
     )?;
 
+    if fs::symlink_metadata(&target).is_ok() {
+        let _ = read_role_file(&target, &normalized.id)?;
+    }
+
     atomic_write_role(&target, &normalized)?;
     Ok(normalized)
 }
@@ -622,6 +626,45 @@ mod tests {
             resolve_role_file_path(&root, "expected"),
             Err(RoleError::Corrupted(_))
         ));
+    }
+
+    #[test]
+    fn role_save_refuses_to_overwrite_corrupted_or_future_schema_file() {
+        let dir = TempDirGuard::new("no-overwrite");
+        let root = dir.path().to_string_lossy().into_owned();
+        let roles_dir = dir.path().join(".maestrinho").join("roles");
+        fs::create_dir_all(&roles_dir).expect("mkdir roles");
+
+        // 1. Corrupted JSON must not be overwritten.
+        let corrupt_path = roles_dir.join("qa.json");
+        let corrupt_raw = "{corrupted";
+        fs::write(&corrupt_path, corrupt_raw).expect("write corrupt");
+        let save_corrupt = role_save(&root, &sample_role("qa", "QA"));
+        assert!(matches!(save_corrupt, Err(RoleError::Corrupted(_))));
+        assert_eq!(
+            fs::read_to_string(&corrupt_path).expect("read corrupt"),
+            corrupt_raw
+        );
+
+        // 2. Future schemaVersion must not be overwritten.
+        let future_path = roles_dir.join("future.json");
+        let future_raw = r#"{
+  "schemaVersion": 99,
+  "id": "future",
+  "name": "Future Role",
+  "description": "v99",
+  "systemPrompt": "keep me"
+}"#;
+        fs::write(&future_path, future_raw).expect("write future");
+        let save_future = role_save(&root, &sample_role("future", "Overwrite"));
+        assert!(matches!(
+            save_future,
+            Err(RoleError::UnsupportedSchemaVersion(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(&future_path).expect("read future"),
+            future_raw
+        );
     }
 
     #[test]

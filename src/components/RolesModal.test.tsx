@@ -167,4 +167,74 @@ describe('RolesModal', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('descarta resposta obsoleta ao recarregar instrucoes manualmente', async () => {
+    let resolveFirst: ((val: Awaited<ReturnType<typeof loadProjectInstructions>>) => void) | undefined;
+    let resolveSecond: ((val: Awaited<ReturnType<typeof loadProjectInstructions>>) => void) | undefined;
+
+    mockedLoadInstructions
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const { rerender } = render(
+      <RolesModal
+        projectRoot={'C:\\Repo'}
+        floorRoot={'C:\\Repo'}
+        roles={[]}
+        onRolesChanged={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('roles-tab-instructions'));
+    rerender(
+      <RolesModal
+        projectRoot={'C:\\Repo'}
+        floorRoot={'C:\\Repo-B'}
+        roles={[]}
+        onRolesChanged={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Second request resolves first with fresh content.
+    resolveSecond?.([
+      {
+        fileName: 'AGENTS.md',
+        path: 'C:\\Repo\\AGENTS.md',
+        content: 'conteudo novo',
+        truncated: false,
+      },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByTestId('instruction-file-AGENTS.md')).toHaveTextContent(
+        'conteudo novo',
+      );
+    });
+
+    // First stale request resolves later and must NOT overwrite fresh content.
+    resolveFirst?.([
+      {
+        fileName: 'AGENTS.md',
+        path: 'C:\\Repo\\AGENTS.md',
+        content: 'conteudo obsoleto',
+        truncated: false,
+      },
+    ]);
+    await waitFor(() => {
+      expect(screen.getByTestId('instruction-file-AGENTS.md')).toHaveTextContent(
+        'conteudo novo',
+      );
+    });
+  });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { formatErrorMessage } from '../lib/floorHelpers';
 import {
   deleteRole,
@@ -91,6 +91,15 @@ export function RolesModal({
   const [instructions, setInstructions] = useState<ProjectInstructionFile[]>([]);
   const [instructionsLoading, setInstructionsLoading] = useState(false);
   const [instructionsError, setInstructionsError] = useState<string | null>(null);
+  const instructionsSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -105,15 +114,20 @@ export function RolesModal({
   }, [onClose]);
 
   const fetchInstructions = async () => {
+    const reqSeq = ++instructionsSeqRef.current;
     setInstructionsLoading(true);
     setInstructionsError(null);
     try {
       const files = await loadProjectInstructions(floorRoot);
-      setInstructions(files);
+      if (mountedRef.current && instructionsSeqRef.current === reqSeq) {
+        setInstructions(files);
+        setInstructionsLoading(false);
+      }
     } catch (err: unknown) {
-      setInstructionsError(getErrorText(err));
-    } finally {
-      setInstructionsLoading(false);
+      if (mountedRef.current && instructionsSeqRef.current === reqSeq) {
+        setInstructionsError(getErrorText(err));
+        setInstructionsLoading(false);
+      }
     }
   };
 
@@ -121,24 +135,21 @@ export function RolesModal({
     if (tab !== 'instructions') {
       return;
     }
-    let cancelled = false;
+    const reqSeq = ++instructionsSeqRef.current;
     void loadProjectInstructions(floorRoot)
       .then((files) => {
-        if (!cancelled) {
+        if (mountedRef.current && instructionsSeqRef.current === reqSeq) {
           setInstructions(files);
           setInstructionsError(null);
           setInstructionsLoading(false);
         }
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
+        if (mountedRef.current && instructionsSeqRef.current === reqSeq) {
           setInstructionsError(getErrorText(err));
           setInstructionsLoading(false);
         }
       });
-    return () => {
-      cancelled = true;
-    };
   }, [tab, floorRoot]);
 
   const handleSelectRole = (role: AgentRole) => {
