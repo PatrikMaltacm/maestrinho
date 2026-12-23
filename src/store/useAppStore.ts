@@ -24,6 +24,14 @@ import {
   type WorktreeInfo,
 } from '../lib/floorsClient';
 import {
+  listProjects,
+  removeProject as removeProjectClient,
+  setActiveProject as setActiveProjectClient,
+  upsertProject as upsertProjectClient,
+  validateProjectName,
+  type ProjectEntry,
+} from '../lib/projectsClient';
+import {
   openWorkspace,
   pickProjectRoot,
   saveWorkspace,
@@ -52,6 +60,11 @@ export interface CreateFloorParams {
   copyEnv: boolean;
 }
 
+export interface CreateProjectParams {
+  name: string;
+  projectRoot: string;
+}
+
 interface PendingSaveTarget {
   workspaceId: string;
   projectRoot: string;
@@ -59,6 +72,8 @@ interface PendingSaveTarget {
 
 let pendingSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSaveTarget: PendingSaveTarget | null = null;
+let projectSwitchSeq = 0;
+let bootstrapInFlight: Promise<void> | null = null;
 const edgePulseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function clearEdgePulseTimer(edgeId: string): void {
@@ -87,6 +102,10 @@ export function cancelPendingWorkspaceSave(): void {
 interface AppState {
   appName: string;
   isReady: boolean;
+  projects: ProjectEntry[];
+  activeProjectId: string | null;
+  projectsBootstrapped: boolean;
+  createProjectOpen: boolean;
   workspace: Workspace | null;
   worktrees: WorktreeInfo[];
   isBusy: boolean;
@@ -104,11 +123,16 @@ interface AppState {
 
   setReady: (ready: boolean) => void;
   clearError: () => void;
+  setCreateProjectOpen: (open: boolean) => void;
   setCreateFloorOpen: (open: boolean) => void;
   requestRemoveFloor: (floorId: string | null) => void;
 
+  bootstrapProjects: () => Promise<void>;
+  createProject: (params: CreateProjectParams) => Promise<boolean>;
+  selectProject: (projectId: string) => Promise<void>;
+  removeProject: (projectId: string) => Promise<void>;
   openProject: () => Promise<void>;
-  openProjectByPath: (projectRoot: string) => Promise<void>;
+  openProjectByPath: (projectRoot: string, name?: string) => Promise<void>;
   refreshWorktrees: () => Promise<void>;
   refreshProviders: () => Promise<void>;
   refreshProviderStatus: (providerId: string) => Promise<void>;
@@ -195,53 +219,28 @@ function mapActiveFloor(
   };
 }
 
-export const useAppStore = create<AppState>((set, get) => ({
-  appName: 'maestrinho',
-  isReady: true,
-  workspace: null,
-  worktrees: [],
-  isBusy: false,
-  error: null,
-  createFloorOpen: false,
-  pendingRemoveFloorId: null,
-  liftedNodeId: null,
-  dockedNodeId: null,
-  focusedNodeId: null,
-  selectedEdgeId: null,
-  edgeTraffic: {},
-  brokerSnapshot: null,
-  providers: [],
-  providersLoading: false,
-
-  setReady: (ready) => set({ isReady: ready }),
-  clearError: () => set({ error: null }),
-  setCreateFloorOpen: (open) => set({ createFloorOpen: open, error: null }),
-  requestRemoveFloor: (floorId) =>
-    set({ pendingRemoveFloorId: floorId, error: null }),
-
-  openProject: async () => {
-    try {
-      const selected = await pickProjectRoot();
-      if (!selected) {
-        return;
-      }
-      await get().openProjectByPath(selected);
-    } catch (err) {
-      set({ error: formatErrorMessage(err) });
-    }
-  },
-
-  openProjectByPath: async (projectRoot) => {
+export const useAppStore = create<AppState>((set, get) => {
+  const openProjectInternal = async (
+    projectRoot: string,
+    name?: string,
+  ): Promise<{ ok: boolean; seq: number; workspace?: Workspace }> => {
     cancelPendingWorkspaceSave();
+    const seq = ++projectSwitchSeq;
     const previous = get().workspace;
     set({ isBusy: true, error: null });
     try {
-      const workspace = await openWorkspace(projectRoot);
+      const workspace = await openWorkspace(projectRoot, name);
+      if (seq !== projectSwitchSeq) {
+        return { ok: false, seq };
+      }
       if (previous && previous.id !== workspace.id) {
         terminalSessions.destroyAll();
       }
       clearAllEdgePulseTimers();
       const worktrees = await safeListWorktrees(workspace.projectRoot);
+      if (seq !== projectSwitchSeq) {
+        return { ok: false, seq };
+      }
       set({
         workspace,
         worktrees,
@@ -256,10 +255,282 @@ export const useAppStore = create<AppState>((set, get) => ({
         brokerSnapshot: null,
       });
       void get().refreshProviders();
+      return { ok: true, seq, workspace };
     } catch (err) {
-      set({ isBusy: false, error: formatErrorMessage(err) });
+      if (seq === projectSwitchSeq) {
+        set({ isBusy: false, error: formatErrorMessage(err) });
+      }
+      return { ok: false, seq };
     }
-  },
+  };
+
+  return {
+    appName: 'maestrinho',
+    isReady: true,
+    projects: [],
+    activeProjectId: null,
+    projectsBootstrapped: false,
+    createProjectOpen: false,
+    workspace: null,
+    worktrees: [],
+    isBusy: false,
+    error: null,
+    createFloorOpen: false,
+    pendingRemoveFloorId: null,
+    liftedNodeId: null,
+    dockedNodeId: null,
+    focusedNodeId: null,
+    selectedEdgeId: null,
+    edgeTraffic: {},
+    brokerSnapshot: null,
+    providers: [],
+    providersLoading: false,
+
+    setReady: (ready) => set({ isReady: ready }),
+    clearError: () => set({ error: null }),
+    setCreateProjectOpen: (open) =>
+      set({ createProjectOpen: open, error: null }),
+    setCreateFloorOpen: (open) => set({ createFloorOpen: open, error: null }),
+    requestRemoveFloor: (floorId) =>
+      set({ pendingRemoveFloorId: floorId, error: null }),
+
+    bootstrapProjects: async () => {
+      if (bootstrapInFlight) {
+        return bootstrapInFlight;
+      }
+      if (get().projectsBootstrapped) {
+        return;
+      }
+      if (get().workspace !== null) {
+        set({ projectsBootstrapped: true });
+        return;
+      }
+
+      set({ projectsBootstrapped: true });
+      const bootstrapSeq = projectSwitchSeq;
+
+      const task = (async () => {
+        try {
+          const registry = await listProjects();
+          if (get().workspace !== null || bootstrapSeq !== projectSwitchSeq) {
+            set((state) => ({
+              projects: registry.projects,
+              activeProjectId: state.activeProjectId ?? registry.activeProjectId,
+            }));
+            return;
+          }
+
+          const initial =
+            registry.projects.find((p) => p.id === registry.activeProjectId) ??
+            registry.projects[0] ??
+            null;
+
+          set({
+            projects: registry.projects,
+            activeProjectId: initial ? initial.id : registry.activeProjectId,
+          });
+
+          if (initial) {
+            await openProjectInternal(initial.projectRoot, initial.name);
+          }
+        } catch {
+          // Outside Tauri (standalone browser/tests) or when registry is unavailable, fail quietly without blocking startup.
+        }
+      })().finally(() => {
+        bootstrapInFlight = null;
+      });
+
+      bootstrapInFlight = task;
+      return task;
+    },
+
+    createProject: async ({ name, projectRoot }) => {
+      const nameError = validateProjectName(name);
+      if (nameError) {
+        set({ error: nameError });
+        return false;
+      }
+      const trimmedRoot = projectRoot.trim();
+      if (!trimmedRoot) {
+        set({ error: 'Selecione o diretório do projeto.' });
+        return false;
+      }
+
+      cancelPendingWorkspaceSave();
+      const seq = ++projectSwitchSeq;
+      const previous = get().workspace;
+      set({ isBusy: true, error: null });
+
+      try {
+        const workspace = await openWorkspace(trimmedRoot, name.trim());
+        if (seq !== projectSwitchSeq) {
+          return false;
+        }
+        const registry = await upsertProjectClient(
+          workspace.projectRoot,
+          workspace.name,
+        );
+        if (seq !== projectSwitchSeq) {
+          return false;
+        }
+        if (previous && previous.id !== workspace.id) {
+          terminalSessions.destroyAll();
+        }
+        clearAllEdgePulseTimers();
+        const worktrees = await safeListWorktrees(workspace.projectRoot);
+        if (seq !== projectSwitchSeq) {
+          return false;
+        }
+
+        set({
+          projects: registry.projects,
+          activeProjectId: registry.activeProjectId,
+          projectsBootstrapped: true,
+          createProjectOpen: false,
+          workspace,
+          worktrees,
+          isBusy: false,
+          createFloorOpen: false,
+          pendingRemoveFloorId: null,
+          liftedNodeId: null,
+          dockedNodeId: null,
+          focusedNodeId: null,
+          selectedEdgeId: null,
+          edgeTraffic: {},
+          brokerSnapshot: null,
+        });
+        void get().refreshProviders();
+        return true;
+      } catch (err) {
+        if (seq === projectSwitchSeq) {
+          set({ isBusy: false, error: formatErrorMessage(err) });
+        }
+        return false;
+      }
+    },
+
+    selectProject: async (projectId) => {
+      const entry = get().projects.find((p) => p.id === projectId);
+      if (!entry) {
+        return;
+      }
+      if (get().activeProjectId === entry.id && get().workspace !== null) {
+        return;
+      }
+
+      const result = await openProjectInternal(entry.projectRoot, entry.name);
+      if (result.seq !== projectSwitchSeq) {
+        return;
+      }
+      if (!result.ok) {
+        return;
+      }
+
+      set({ activeProjectId: entry.id });
+      try {
+        const registry = await setActiveProjectClient(entry.id);
+        if (result.seq === projectSwitchSeq) {
+          set({
+            projects: registry.projects,
+            activeProjectId: registry.activeProjectId,
+          });
+        }
+      } catch {
+        // Keep the opened workspace active even if updating lastOpenedAt fails.
+      }
+    },
+
+    removeProject: async (projectId) => {
+      const wasActive = get().activeProjectId === projectId;
+      const seq = wasActive ? ++projectSwitchSeq : projectSwitchSeq;
+
+      try {
+        const registry = await removeProjectClient(projectId);
+        if (!wasActive) {
+          set((state) => {
+            if (seq !== projectSwitchSeq) {
+              const currentStillExists =
+                state.activeProjectId !== null &&
+                registry.projects.some((p) => p.id === state.activeProjectId);
+              return {
+                projects: registry.projects,
+                activeProjectId: currentStillExists
+                  ? state.activeProjectId
+                  : registry.activeProjectId,
+              };
+            }
+            return {
+              projects: registry.projects,
+              activeProjectId: registry.activeProjectId,
+            };
+          });
+          return;
+        }
+        if (seq !== projectSwitchSeq) {
+          set((state) => {
+            const currentStillExists =
+              state.activeProjectId !== null &&
+              registry.projects.some((p) => p.id === state.activeProjectId);
+            return {
+              projects: registry.projects,
+              activeProjectId: currentStillExists
+                ? state.activeProjectId
+                : registry.activeProjectId,
+            };
+          });
+          return;
+        }
+
+        cancelPendingWorkspaceSave();
+        terminalSessions.destroyAll();
+        clearAllEdgePulseTimers();
+        set({
+          projects: registry.projects,
+          activeProjectId: registry.activeProjectId,
+          workspace: null,
+          worktrees: [],
+          isBusy: false,
+          error: null,
+          createFloorOpen: false,
+          pendingRemoveFloorId: null,
+          liftedNodeId: null,
+          dockedNodeId: null,
+          focusedNodeId: null,
+          selectedEdgeId: null,
+          edgeTraffic: {},
+          brokerSnapshot: null,
+        });
+
+        const next =
+          registry.projects.find((p) => p.id === registry.activeProjectId) ??
+          registry.projects[0] ??
+          null;
+        if (next) {
+          set({ activeProjectId: next.id });
+          await openProjectInternal(next.projectRoot, next.name);
+        }
+      } catch (err) {
+        if (!wasActive || seq === projectSwitchSeq) {
+          set({ error: formatErrorMessage(err) });
+        }
+      }
+    },
+
+    openProject: async () => {
+      try {
+        const selected = await pickProjectRoot();
+        if (!selected) {
+          return;
+        }
+        await get().openProjectByPath(selected);
+      } catch (err) {
+        set({ error: formatErrorMessage(err) });
+      }
+    },
+
+    openProjectByPath: async (projectRoot, name) => {
+      await openProjectInternal(projectRoot, name);
+    },
 
   refreshWorktrees: async () => {
     const workspace = get().workspace;
@@ -938,4 +1209,5 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     return true;
   },
-}));
+  };
+});

@@ -109,7 +109,7 @@ fn ensure_no_symlink_escape(paths: &ResolvedPaths) -> Result<(), WorkspaceError>
     Ok(())
 }
 
-fn utc_now_rfc3339() -> String {
+pub(crate) fn utc_now_rfc3339() -> String {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -277,18 +277,45 @@ fn atomic_write_json(paths: &ResolvedPaths, workspace: &Workspace) -> Result<(),
     write_result
 }
 
-/// Opens an existing workspace or initializes `<project_root>/.maestrinho/workspace.json`.
+/// Opens an existing workspace or initializes `<project_root>/.maestrinho/workspace.json`,
+/// optionally applying a validated custom display name.
 /// Never overwrites a corrupted or unsupported existing workspace file.
-pub fn workspace_open(project_root: &str) -> Result<Workspace, WorkspaceError> {
+pub fn workspace_open_with_name(
+    project_root: &str,
+    name: Option<&str>,
+) -> Result<Workspace, WorkspaceError> {
     let paths = validate_project_root(project_root)?;
+    let custom_name = match name {
+        Some(raw) => Some(crate::projects::validate_project_name(raw)?),
+        None => None,
+    };
+
     if paths.workspace_file.exists() {
-        return read_workspace_file(&paths.workspace_file);
+        let mut workspace = read_workspace_file(&paths.workspace_file)?;
+        if let Some(custom) = custom_name {
+            if workspace.name != custom {
+                workspace.name = custom;
+                workspace.updated_at = utc_now_rfc3339();
+                validate_workspace(&workspace)?;
+                atomic_write_json(&paths, &workspace)?;
+            }
+        }
+        return Ok(workspace);
     }
 
-    let workspace = create_default_workspace(&paths.project_root);
+    let mut workspace = create_default_workspace(&paths.project_root);
+    if let Some(custom) = custom_name {
+        workspace.name = custom;
+    }
     validate_workspace(&workspace)?;
     atomic_write_json(&paths, &workspace)?;
     Ok(workspace)
+}
+
+/// Opens an existing workspace or initializes `<project_root>/.maestrinho/workspace.json`.
+/// Never overwrites a corrupted or unsupported existing workspace file.
+pub fn workspace_open(project_root: &str) -> Result<Workspace, WorkspaceError> {
+    workspace_open_with_name(project_root, None)
 }
 
 /// Loads an existing workspace without modifying the filesystem.
@@ -650,5 +677,40 @@ mod tests {
         let json = serde_json::to_value(&err).expect("serialize error");
         assert_eq!(json["code"], "corrupted");
         assert_eq!(json["message"], "boom");
+    }
+
+    #[test]
+    fn workspace_open_with_name_creates_and_updates_display_name() {
+        let dir = make_temp_dir("custom-name Café");
+        let root_str = dir.to_string_lossy().into_owned();
+
+        let created = workspace_open_with_name(&root_str, Some("  Meu App Café  "))
+            .expect("create with custom name");
+        assert_eq!(created.name, "Meu App Café");
+
+        let loaded = workspace_load(&root_str).expect("load back");
+        assert_eq!(loaded.name, "Meu App Café");
+
+        let renamed = workspace_open_with_name(&root_str, Some("Nome Novo"))
+            .expect("rename existing workspace");
+        assert_eq!(renamed.name, "Nome Novo");
+        assert_eq!(renamed.id, created.id);
+
+        let persisted = workspace_load(&root_str).expect("load renamed");
+        assert_eq!(persisted.name, "Nome Novo");
+
+        let kept = workspace_open_with_name(&root_str, None).expect("reopen without name");
+        assert_eq!(kept.name, "Nome Novo");
+
+        assert!(matches!(
+            workspace_open_with_name(&root_str, Some("   ")),
+            Err(WorkspaceError::Validation(_))
+        ));
+        assert!(matches!(
+            workspace_open_with_name(&root_str, Some("bad\0name")),
+            Err(WorkspaceError::Validation(_))
+        ));
+
+        cleanup_dir(&dir);
     }
 }

@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 import { useAppStore } from './store/useAppStore';
 import { WORKSPACE_SCHEMA_VERSION, type Workspace } from './types/workspace';
 import * as workspaceClient from './lib/workspaceClient';
+import * as projectsClient from './lib/projectsClient';
 import * as floorsClient from './lib/floorsClient';
 
 vi.mock('./lib/workspaceClient', () => ({
@@ -12,6 +13,19 @@ vi.mock('./lib/workspaceClient', () => ({
   loadWorkspace: vi.fn(),
   saveWorkspace: vi.fn(),
 }));
+
+vi.mock('./lib/projectsClient', async () => {
+  const actual = await vi.importActual<typeof import('./lib/projectsClient')>(
+    './lib/projectsClient',
+  );
+  return {
+    ...actual,
+    listProjects: vi.fn(),
+    upsertProject: vi.fn(),
+    setActiveProject: vi.fn(),
+    removeProject: vi.fn(),
+  };
+});
 
 vi.mock('./lib/floorsClient', async () => {
   const actual = await vi.importActual<typeof import('./lib/floorsClient')>(
@@ -48,15 +62,19 @@ vi.mock('./lib/providersClient', async () => {
 const mockedPick = vi.mocked(workspaceClient.pickProjectRoot);
 const mockedOpen = vi.mocked(workspaceClient.openWorkspace);
 const mockedSave = vi.mocked(workspaceClient.saveWorkspace);
+const mockedListProjects = vi.mocked(projectsClient.listProjects);
+const mockedUpsertProject = vi.mocked(projectsClient.upsertProject);
+const mockedSetActiveProject = vi.mocked(projectsClient.setActiveProject);
+const mockedRemoveProject = vi.mocked(projectsClient.removeProject);
 const mockedListFloors = vi.mocked(floorsClient.listFloors);
 const mockedCreateFloor = vi.mocked(floorsClient.createFloor);
 const mockedRemoveFloor = vi.mocked(floorsClient.removeFloor);
 
-function createSampleWorkspace(): Workspace {
+function createSampleWorkspace(overrides: Partial<Workspace> = {}): Workspace {
   return {
     schemaVersion: WORKSPACE_SCHEMA_VERSION,
     id: 'ws-1',
-    name: 'maestrinho',
+    name: 'Café',
     projectRoot: 'D:\\Projetos\\Café',
     activeFloorId: 'floor-ground',
     createdAt: '2026-12-23T00:00:00Z',
@@ -86,15 +104,26 @@ function createSampleWorkspace(): Workspace {
         edges: [],
       },
     ],
+    ...overrides,
   };
 }
 
-describe('App — seleção de projeto e Floors Lite', () => {
+describe('App — Sidebar de Projetos, Persistência e Drawer de Floors', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
+    mockedListProjects.mockResolvedValue({
+      schemaVersion: 1,
+      activeProjectId: null,
+      projects: [],
+    });
     useAppStore.setState({
       appName: 'maestrinho',
       isReady: true,
+      projects: [],
+      activeProjectId: null,
+      projectsBootstrapped: false,
+      createProjectOpen: false,
       workspace: null,
       worktrees: [],
       isBusy: false,
@@ -104,69 +133,242 @@ describe('App — seleção de projeto e Floors Lite', () => {
     });
   });
 
-  it('exibe estado vazio e abre pasta de projeto com sucesso', async () => {
-    const ws = createSampleWorkspace();
-    mockedPick.mockResolvedValueOnce(ws.projectRoot);
+  it('auto-restaura o projeto ativo salvo ao abrir o app', async () => {
+    const ws = createSampleWorkspace({ name: 'Meu Café' });
+    mockedListProjects.mockResolvedValueOnce({
+      schemaVersion: 1,
+      activeProjectId: 'proj-1',
+      projects: [
+        {
+          id: 'proj-1',
+          name: 'Meu Café',
+          projectRoot: ws.projectRoot,
+          lastOpenedAt: '2026-12-23T00:00:00Z',
+        },
+      ],
+    });
     mockedOpen.mockResolvedValueOnce(ws);
-    mockedListFloors.mockResolvedValueOnce([
-      {
-        path: 'D:/Projetos/Café',
-        head: 'abc',
-        branch: 'main',
-        detached: false,
-        bare: false,
-        locked: false,
-        lockReason: null,
-        prunable: false,
-        prunableReason: null,
-        isMain: true,
-      },
-    ]);
+    mockedListFloors.mockResolvedValueOnce([]);
 
     render(<App />);
-    expect(
-      screen.getByRole('heading', { name: 'maestrinho' }),
-    ).toBeInTheDocument();
-
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Selecionar pasta do projeto' }),
-    );
 
     await waitFor(() => {
       expect(screen.getByTestId('active-floor-cwd')).toHaveTextContent(
         'D:\\Projetos\\Café',
       );
     });
-    expect(
-      screen.queryByRole('button', { name: 'Remover floor Ground Floor' }),
-    ).not.toBeInTheDocument();
+    expect(mockedOpen).toHaveBeenCalledWith(ws.projectRoot, 'Meu Café');
+    expect(screen.getByTestId('workspace-sidebar')).toHaveTextContent('Meu Café');
+    expect(screen.getByTestId('floors-sidebar')).toHaveAttribute(
+      'data-collapsed',
+      'true',
+    );
   });
 
-  it('exibe erro estruturado quando workspace_open falha', async () => {
-    mockedPick.mockResolvedValueOnce('D:\\Projetos\\Quebrado');
+  it('mantem lista de projetos visivel e exibe erro dispensavel quando diretorio salvo falha', async () => {
+    mockedListProjects.mockResolvedValueOnce({
+      schemaVersion: 1,
+      activeProjectId: 'proj-lost',
+      projects: [
+        {
+          id: 'proj-lost',
+          name: 'Projeto Movido',
+          projectRoot: 'D:\\Movido\\Repo',
+          lastOpenedAt: '2026-12-23T00:00:00Z',
+        },
+      ],
+    });
     mockedOpen.mockRejectedValueOnce({
-      code: 'corrupted',
-      message: 'workspace.json corrompido',
+      code: 'invalidProjectRoot',
+      message: 'diretório não encontrado',
     });
 
     render(<App />);
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Selecionar pasta do projeto' }),
-    );
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(
-        'workspace.json corrompido',
+        'diretório não encontrado',
       );
     });
-    expect(
-      screen.getByRole('button', { name: 'Selecionar pasta do projeto' }),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId('workspace-sidebar')).toHaveTextContent(
+      'Projeto Movido',
+    );
+    expect(screen.queryByTestId('floors-sidebar')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dispensar erro' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('cria Floor com validacao, alterna preservando camera/nos e remove com confirmacao', async () => {
+  it('cria projeto via CreateProjectModal sugerindo e permitindo editar o nome', async () => {
+    const ws = createSampleWorkspace({
+      id: 'ws-custom',
+      name: 'App Renomeado',
+      projectRoot: 'D:\\Área de Projetos\\Café',
+    });
+    mockedPick.mockResolvedValueOnce(ws.projectRoot);
+    mockedOpen.mockResolvedValueOnce(ws);
+    mockedUpsertProject.mockResolvedValueOnce({
+      schemaVersion: 1,
+      activeProjectId: 'proj-custom',
+      projects: [
+        {
+          id: 'proj-custom',
+          name: 'App Renomeado',
+          projectRoot: ws.projectRoot,
+          lastOpenedAt: '2026-12-23T00:00:00Z',
+        },
+      ],
+    });
+    mockedListFloors.mockResolvedValueOnce([]);
+
+    render(<App />);
+    expect(
+      screen.getByRole('heading', { name: 'maestrinho' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Novo projeto' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Selecionar pasta' }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('Diretório do projeto')).toHaveValue(
+        'D:\\Área de Projetos\\Café',
+      );
+    });
+    expect(screen.getByLabelText('Nome do projeto')).toHaveValue('Café');
+
+    fireEvent.change(screen.getByLabelText('Nome do projeto'), {
+      target: { value: 'App Renomeado' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Criar projeto' }));
+
+    await waitFor(() => {
+      expect(mockedOpen).toHaveBeenCalledWith(
+        'D:\\Área de Projetos\\Café',
+        'App Renomeado',
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('active-floor-cwd')).toHaveTextContent(
+        'D:\\Área de Projetos\\Café',
+      );
+    });
+    expect(mockedUpsertProject).toHaveBeenCalledWith(
+      'D:\\Área de Projetos\\Café',
+      'App Renomeado',
+    );
+    expect(screen.getByTestId('workspace-sidebar')).toHaveTextContent(
+      'App Renomeado',
+    );
+  });
+
+  it('alterna e remove projetos na sidebar esquerda', async () => {
+    const wsA = createSampleWorkspace({
+      id: 'ws-a',
+      name: 'Alpha',
+      projectRoot: 'D:\\Projetos\\Alpha',
+    });
+    const wsB = createSampleWorkspace({
+      id: 'ws-b',
+      name: 'Beta',
+      projectRoot: 'D:\\Projetos\\Beta',
+    });
+    useAppStore.setState({
+      projectsBootstrapped: true,
+      projects: [
+        {
+          id: 'proj-a',
+          name: 'Alpha',
+          projectRoot: wsA.projectRoot,
+          lastOpenedAt: '2026-12-23T00:00:00Z',
+        },
+        {
+          id: 'proj-b',
+          name: 'Beta',
+          projectRoot: wsB.projectRoot,
+          lastOpenedAt: '2026-12-23T00:01:00Z',
+        },
+      ],
+      activeProjectId: 'proj-a',
+      workspace: wsA,
+    });
+    mockedOpen.mockResolvedValueOnce(wsB);
+    mockedListFloors.mockResolvedValue([]);
+    mockedSetActiveProject.mockResolvedValueOnce({
+      schemaVersion: 1,
+      activeProjectId: 'proj-b',
+      projects: [
+        {
+          id: 'proj-a',
+          name: 'Alpha',
+          projectRoot: wsA.projectRoot,
+          lastOpenedAt: '2026-12-23T00:00:00Z',
+        },
+        {
+          id: 'proj-b',
+          name: 'Beta',
+          projectRoot: wsB.projectRoot,
+          lastOpenedAt: '2026-12-23T00:02:00Z',
+        },
+      ],
+    });
+    mockedRemoveProject.mockResolvedValueOnce({
+      schemaVersion: 1,
+      activeProjectId: 'proj-a',
+      projects: [
+        {
+          id: 'proj-a',
+          name: 'Alpha',
+          projectRoot: wsA.projectRoot,
+          lastOpenedAt: '2026-12-23T00:00:00Z',
+        },
+      ],
+    });
+    mockedOpen.mockResolvedValueOnce(wsA);
+
+    render(<App />);
+
+    const sidebar = screen.getByTestId('workspace-sidebar');
+    expect(sidebar).not.toHaveTextContent('Ground Floor');
+    expect(sidebar).not.toHaveTextContent('Floors');
+
+    fireEvent.click(within(sidebar).getByRole('button', { name: /^Beta/ }));
+    await waitFor(() => {
+      expect(screen.getByTestId('active-floor-cwd')).toHaveTextContent(
+        'D:\\Projetos\\Beta',
+      );
+    });
+    expect(mockedSetActiveProject).toHaveBeenCalledWith('proj-b');
+
+    fireEvent.click(
+      within(sidebar).getByRole('button', { name: 'Remover projeto Beta' }),
+    );
+    await waitFor(() => {
+      expect(mockedRemoveProject).toHaveBeenCalledWith('proj-b');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('active-floor-cwd')).toHaveTextContent(
+        'D:\\Projetos\\Alpha',
+      );
+    });
+    expect(sidebar).not.toHaveTextContent('Beta');
+  });
+
+  it('inicia FloorsSidebar minimizada, expande persistindo estado, cria/alterna/remove Floor preservando camera/nos', async () => {
     const ws = createSampleWorkspace();
-    useAppStore.setState({ workspace: ws });
+    useAppStore.setState({
+      projectsBootstrapped: true,
+      projects: [
+        {
+          id: 'proj-1',
+          name: ws.name,
+          projectRoot: ws.projectRoot,
+          lastOpenedAt: '2026-12-23T00:00:00Z',
+        },
+      ],
+      activeProjectId: 'proj-1',
+      workspace: ws,
+    });
     mockedSave.mockResolvedValue(undefined);
     mockedListFloors.mockResolvedValue([
       {
@@ -213,29 +415,36 @@ describe('App — seleção de projeto e Floors Lite', () => {
 
     render(<App />);
 
-    // Validar nova arquitetura visual Maestri: sidebar exclusiva de Floors + barra central de criação
-    const sidebar = screen.getByTestId('workspace-sidebar');
+    const projectsSidebar = screen.getByTestId('workspace-sidebar');
+    const floorsSidebar = screen.getByTestId('floors-sidebar');
     const toolbar = screen.getByTestId('canvas-top-toolbar');
-    expect(sidebar).toBeInTheDocument();
-    expect(toolbar).toBeInTheDocument();
+
+    expect(projectsSidebar).toBeInTheDocument();
+    expect(floorsSidebar).toBeInTheDocument();
+    expect(floorsSidebar).toHaveAttribute('data-collapsed', 'true');
     expect(toolbar).toContainElement(
       screen.getByRole('button', { name: 'Novo terminal agy' }),
     );
-    expect(toolbar).toContainElement(
-      screen.getByRole('button', { name: 'Novo terminal Shell' }),
-    );
-    expect(toolbar).toContainElement(
-      screen.getByRole('button', { name: 'Nova nota Markdown' }),
-    );
-    expect(sidebar).not.toContainElement(
+    expect(projectsSidebar).not.toContainElement(
       screen.getByRole('button', { name: 'Novo terminal agy' }),
     );
 
-    // Toggle recolher/expandir sidebar
-    fireEvent.click(screen.getByRole('button', { name: 'Recolher barra lateral' }));
-    expect(sidebar).toHaveAttribute('data-collapsed', 'true');
-    fireEvent.click(screen.getByRole('button', { name: 'Expandir barra lateral' }));
-    expect(sidebar).toHaveAttribute('data-collapsed', 'false');
+    // Expandir FloorsSidebar e verificar persistência em localStorage
+    fireEvent.click(screen.getByRole('button', { name: 'Expandir Floors' }));
+    expect(floorsSidebar).toHaveAttribute('data-collapsed', 'false');
+    expect(
+      window.localStorage.getItem('maestrinho.floorsSidebar.collapsed'),
+    ).toBe('false');
+
+    // Toggle recolher/expandir barra de projetos
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Recolher barra lateral' }),
+    );
+    expect(projectsSidebar).toHaveAttribute('data-collapsed', 'true');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Expandir barra lateral' }),
+    );
+    expect(projectsSidebar).toHaveAttribute('data-collapsed', 'false');
 
     // Abrir modal e testar validação de branch inválida
     fireEvent.click(screen.getByRole('button', { name: 'Novo Floor' }));
@@ -282,7 +491,9 @@ describe('App — seleção de projeto e Floors Lite', () => {
     expect(screen.getByTestId('canvas-node-count')).toHaveTextContent('0');
 
     // Alternar para Ground Floor e confirmar que câmera/nós foram preservados
-    fireEvent.click(screen.getByRole('button', { name: /Ground Floor/ }));
+    fireEvent.click(
+      within(floorsSidebar).getByRole('button', { name: /Ground Floor/ }),
+    );
     await waitFor(() => {
       expect(screen.getByTestId('active-floor-cwd')).toHaveTextContent(
         'D:\\Projetos\\Café',

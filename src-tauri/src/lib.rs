@@ -4,6 +4,7 @@ pub mod contracts;
 pub mod floors;
 pub mod notes;
 pub mod persistence;
+pub mod projects;
 pub mod providers;
 pub mod pty;
 
@@ -69,6 +70,10 @@ pub fn run() {
             commands::workspace_open,
             commands::workspace_load,
             commands::workspace_save,
+            commands::projects_list,
+            commands::projects_upsert,
+            commands::projects_set_active,
+            commands::projects_remove,
             commands::pty_spawn,
             commands::pty_write,
             commands::pty_resize,
