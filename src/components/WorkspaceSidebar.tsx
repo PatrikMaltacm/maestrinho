@@ -1,53 +1,26 @@
 import { useState } from 'react';
-import {
-  getFloorWorktreeStatus,
-  GROUND_FLOOR_ID,
-  type FloorWorktreeStatus,
-} from '../lib/floorHelpers';
-import type { WorktreeInfo } from '../lib/floorsClient';
-import type { Floor, Workspace } from '../types/workspace';
+import type { ProjectEntry } from '../lib/projectsClient';
 import { IconTooltip } from './IconTooltip';
-import {
-  BranchIcon,
-  CloseIcon,
-  FolderSwitchIcon,
-  PlusIcon,
-  SidebarToggleIcon,
-} from './Icons';
+import { CloseIcon, PlusIcon, SidebarToggleIcon } from './Icons';
 
 interface WorkspaceSidebarProps {
-  workspace: Workspace;
-  worktrees: WorktreeInfo[];
+  appName: string;
+  projects: ProjectEntry[];
+  activeProjectId: string | null;
   isBusy: boolean;
-  onSwitchProject: () => void;
-  onSelectFloor: (floorId: string) => void;
-  onOpenCreateFloor: () => void;
-  onRequestRemoveFloor: (floorId: string) => void;
-}
-
-const STATUS_DOT: Record<
-  FloorWorktreeStatus,
-  { className: string; label: string }
-> = {
-  ok: { className: 'bg-emerald-400/90', label: 'Ativo' },
-  locked: { className: 'bg-amber-400/90', label: 'Travado' },
-  prunable: { className: 'bg-rose-400/90', label: 'Prunable' },
-  missing: { className: 'bg-rose-500/90', label: 'Ausente' },
-  unknown: { className: 'bg-zinc-600', label: 'Sem Git' },
-};
-
-function isGroundFloor(floor: Floor): boolean {
-  return floor.kind === 'ground' || floor.id === GROUND_FLOOR_ID;
+  onSelectProject: (projectId: string) => void;
+  onOpenCreateProject: () => void;
+  onRemoveProject: (projectId: string) => void;
 }
 
 export function WorkspaceSidebar({
-  workspace,
-  worktrees,
+  appName,
+  projects,
+  activeProjectId,
   isBusy,
-  onSwitchProject,
-  onSelectFloor,
-  onOpenCreateFloor,
-  onRequestRemoveFloor,
+  onSelectProject,
+  onOpenCreateProject,
+  onRemoveProject,
 }: WorkspaceSidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
 
@@ -59,7 +32,7 @@ export function WorkspaceSidebar({
         collapsed ? 'w-12' : 'w-56'
       }`}
     >
-      {/* Project header */}
+      {/* App header */}
       <div
         className={`flex h-12 shrink-0 items-center border-b border-white/[0.06] ${
           collapsed ? 'justify-center px-1.5' : 'justify-between gap-2 px-3'
@@ -70,122 +43,73 @@ export function WorkspaceSidebar({
             <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-[11px] font-semibold text-zinc-200">
               M
             </div>
-            <div className="min-w-0">
-              <div className="truncate text-xs font-medium text-zinc-100">
-                {workspace.name}
-              </div>
-              <div
-                className="truncate font-mono text-[10px] text-zinc-500"
-                title={workspace.projectRoot}
-              >
-                {workspace.projectRoot}
-              </div>
+            <div className="truncate text-xs font-medium text-zinc-100">
+              {appName}
             </div>
           </div>
         )}
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          {!collapsed && (
-            <IconTooltip label="Trocar projeto" side="bottom">
-              <button
-                type="button"
-                onClick={onSwitchProject}
-                disabled={isBusy}
-                aria-label="Trocar projeto"
-                title="Trocar projeto"
-                className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20 disabled:opacity-40"
-              >
-                <FolderSwitchIcon />
-              </button>
-            </IconTooltip>
-          )}
-          <IconTooltip
-            label={collapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'}
-            side={collapsed ? 'right' : 'bottom'}
+        <IconTooltip
+          label={collapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'}
+          side={collapsed ? 'right' : 'bottom'}
+        >
+          <button
+            type="button"
+            onClick={() => setCollapsed((value) => !value)}
+            aria-label={
+              collapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'
+            }
+            aria-expanded={!collapsed}
+            title={
+              collapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'
+            }
+            className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20"
           >
-            <button
-              type="button"
-              onClick={() => setCollapsed((value) => !value)}
-              aria-label={
-                collapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'
-              }
-              aria-expanded={!collapsed}
-              title={
-                collapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'
-              }
-              className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20"
-            >
-              <SidebarToggleIcon />
-            </button>
-          </IconTooltip>
-        </div>
+            <SidebarToggleIcon />
+          </button>
+        </IconTooltip>
       </div>
 
-      {/* Switch project action when collapsed */}
-      {collapsed && (
-        <div className="flex justify-center border-b border-white/[0.06] py-2">
-          <IconTooltip label="Trocar projeto" side="right">
-            <button
-              type="button"
-              onClick={onSwitchProject}
-              disabled={isBusy}
-              aria-label="Trocar projeto"
-              title="Trocar projeto"
-              className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20 disabled:opacity-40"
-            >
-              <FolderSwitchIcon />
-            </button>
-          </IconTooltip>
-        </div>
-      )}
-
-      {/* Floors list */}
+      {/* Projects list */}
       <div className="flex min-h-0 flex-1 flex-col py-2">
         {!collapsed && (
           <div className="px-3 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
-            Floors
+            Projetos
           </div>
         )}
 
         <nav
-          aria-label="Floors do projeto"
+          aria-label="Projetos"
           className={`flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto ${
             collapsed ? 'items-center px-1.5' : 'px-2'
           }`}
         >
-          {workspace.floors.map((floor) => {
-            const active = floor.id === workspace.activeFloorId;
-            const status = getFloorWorktreeStatus(
-              floor,
-              workspace.projectRoot,
-              worktrees,
-            );
-            const dot = STATUS_DOT[status];
-            const removable = !isGroundFloor(floor);
-            const floorTooltip = floor.branch
-              ? `${floor.name} · ${floor.branch} (${dot.label})`
-              : `${floor.name} (${dot.label})`;
+          {projects.map((entry) => {
+            const active = entry.id === activeProjectId;
+            const tooltip = `${entry.name} · ${entry.projectRoot}`;
 
             if (collapsed) {
               return (
-                <IconTooltip key={floor.id} label={floorTooltip} side="right">
+                <IconTooltip key={entry.id} label={tooltip} side="right">
                   <button
                     type="button"
-                    onClick={() => onSelectFloor(floor.id)}
-                    aria-label={floor.name}
+                    onClick={() => onSelectProject(entry.id)}
+                    aria-label={entry.name}
                     aria-current={active ? 'page' : undefined}
-                    title={floorTooltip}
+                    title={tooltip}
                     className={`relative flex h-8 w-8 items-center justify-center rounded-md text-[11px] font-medium transition focus:outline-none focus:ring-1 focus:ring-white/20 ${
                       active
                         ? 'border border-white/10 bg-white/[0.08] text-zinc-100'
                         : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
                     }`}
                   >
-                    <span>{floor.name.slice(0, 1).toUpperCase()}</span>
-                    <span
-                      aria-hidden="true"
-                      className={`absolute right-1 bottom-1 h-1.5 w-1.5 rounded-full ${dot.className}`}
-                    />
+                    <span>{entry.name.slice(0, 1).toUpperCase()}</span>
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute right-1 bottom-1 h-1.5 w-1.5 rounded-full bg-emerald-400/90"
+                      />
+                    )}
                   </button>
                 </IconTooltip>
               );
@@ -193,7 +117,7 @@ export function WorkspaceSidebar({
 
             return (
               <div
-                key={floor.id}
+                key={entry.id}
                 className={`group flex items-center justify-between rounded-md border text-xs transition ${
                   active
                     ? 'border-white/10 bg-white/[0.06] text-zinc-100'
@@ -202,61 +126,61 @@ export function WorkspaceSidebar({
               >
                 <button
                   type="button"
-                  onClick={() => onSelectFloor(floor.id)}
+                  onClick={() => onSelectProject(entry.id)}
                   aria-current={active ? 'page' : undefined}
-                  title={floorTooltip}
+                  title={entry.projectRoot}
                   className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left focus:outline-none focus:ring-1 focus:ring-white/20"
                 >
                   <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot.className}`}
-                    aria-label={dot.label}
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      active ? 'bg-emerald-400/90' : 'bg-zinc-700'
+                    }`}
+                    aria-hidden="true"
                   />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium leading-tight">
-                      {floor.name}
+                      {entry.name}
                     </span>
-                    {floor.branch && (
-                      <span className="mt-0.5 flex items-center gap-1 truncate font-mono text-[10px] text-zinc-500">
-                        <BranchIcon className="h-2.5 w-2.5 shrink-0" />
-                        <span className="truncate">{floor.branch}</span>
-                      </span>
-                    )}
+                    <span
+                      className="mt-0.5 block truncate font-mono text-[10px] text-zinc-500"
+                      title={entry.projectRoot}
+                    >
+                      {entry.projectRoot}
+                    </span>
                   </span>
                 </button>
 
-                {removable && (
-                  <IconTooltip label="Remover Floor" side="right">
-                    <button
-                      type="button"
-                      onClick={() => onRequestRemoveFloor(floor.id)}
-                      aria-label={`Remover floor ${floor.name}`}
-                      title={`Remover ${floor.name}`}
-                      className="mr-1 flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 opacity-70 transition hover:bg-white/[0.06] hover:text-rose-300 group-hover:opacity-100 focus:opacity-100 focus:outline-none focus:ring-1 focus:ring-white/20"
-                    >
-                      <CloseIcon className="h-3 w-3" />
-                    </button>
-                  </IconTooltip>
-                )}
+                <IconTooltip label="Remover projeto da lista" side="right">
+                  <button
+                    type="button"
+                    onClick={() => onRemoveProject(entry.id)}
+                    aria-label={`Remover projeto ${entry.name}`}
+                    title={`Remover projeto ${entry.name} da lista`}
+                    className="mr-1 flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 opacity-0 transition hover:bg-white/[0.06] hover:text-rose-300 group-hover:opacity-100 focus:opacity-100 focus:outline-none focus:ring-1 focus:ring-white/20"
+                  >
+                    <CloseIcon className="h-3 w-3" />
+                  </button>
+                </IconTooltip>
               </div>
             );
           })}
         </nav>
       </div>
 
-      {/* Create Floor footer */}
+      {/* Create Project footer */}
       <div
         className={`shrink-0 border-t border-white/[0.06] ${
           collapsed ? 'flex justify-center p-2' : 'p-2'
         }`}
       >
         {collapsed ? (
-          <IconTooltip label="Novo Floor" side="right">
+          <IconTooltip label="Novo Projeto" side="right">
             <button
               type="button"
-              onClick={onOpenCreateFloor}
+              onClick={onOpenCreateProject}
               disabled={isBusy}
-              aria-label="Novo Floor"
-              title="Novo Floor"
+              aria-label="Novo Projeto"
+              title="Novo Projeto"
               className="flex h-8 w-8 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-zinc-200 transition hover:bg-white/[0.08] focus:outline-none focus:ring-1 focus:ring-white/20 disabled:opacity-40"
             >
               <PlusIcon />
@@ -265,13 +189,13 @@ export function WorkspaceSidebar({
         ) : (
           <button
             type="button"
-            onClick={onOpenCreateFloor}
+            onClick={onOpenCreateProject}
             disabled={isBusy}
-            aria-label="Novo Floor"
+            aria-label="Novo Projeto"
             className="flex w-full items-center justify-center gap-1.5 rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/[0.08] focus:outline-none focus:ring-1 focus:ring-white/20 disabled:opacity-40"
           >
             <PlusIcon className="h-3 w-3" />
-            <span>Novo Floor</span>
+            <span>Novo Projeto</span>
           </button>
         )}
       </div>

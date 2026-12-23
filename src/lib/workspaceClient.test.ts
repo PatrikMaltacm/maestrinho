@@ -69,6 +69,16 @@ describe('workspaceClient', () => {
     );
     expect(mockedInvoke).toHaveBeenLastCalledWith('workspace_open', {
       projectRoot: sampleWorkspace.projectRoot,
+      name: null,
+    });
+
+    mockedInvoke.mockResolvedValueOnce(sampleWorkspace);
+    await expect(
+      openWorkspace(sampleWorkspace.projectRoot, 'Nome Custom'),
+    ).resolves.toEqual(sampleWorkspace);
+    expect(mockedInvoke).toHaveBeenLastCalledWith('workspace_open', {
+      projectRoot: sampleWorkspace.projectRoot,
+      name: 'Nome Custom',
     });
 
     mockedInvoke.mockResolvedValueOnce(sampleWorkspace);

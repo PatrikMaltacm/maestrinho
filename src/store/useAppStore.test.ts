@@ -6,6 +6,7 @@ import {
 } from './useAppStore';
 import { WORKSPACE_SCHEMA_VERSION, type Workspace } from '../types/workspace';
 import * as workspaceClient from '../lib/workspaceClient';
+import * as projectsClient from '../lib/projectsClient';
 import * as floorsClient from '../lib/floorsClient';
 import * as brokerClient from '../lib/brokerClient';
 
@@ -15,6 +16,19 @@ vi.mock('../lib/workspaceClient', () => ({
   loadWorkspace: vi.fn(),
   saveWorkspace: vi.fn(),
 }));
+
+vi.mock('../lib/projectsClient', async () => {
+  const actual = await vi.importActual<typeof import('../lib/projectsClient')>(
+    './../lib/projectsClient',
+  );
+  return {
+    ...actual,
+    listProjects: vi.fn(),
+    upsertProject: vi.fn(),
+    setActiveProject: vi.fn(),
+    removeProject: vi.fn(),
+  };
+});
 
 vi.mock('../lib/floorsClient', async () => {
   const actual = await vi.importActual<typeof import('../lib/floorsClient')>(
@@ -43,6 +57,10 @@ vi.mock('../lib/brokerClient', async () => {
 
 const mockedOpen = vi.mocked(workspaceClient.openWorkspace);
 const mockedSave = vi.mocked(workspaceClient.saveWorkspace);
+const mockedListProjects = vi.mocked(projectsClient.listProjects);
+const mockedUpsertProject = vi.mocked(projectsClient.upsertProject);
+const mockedSetActiveProject = vi.mocked(projectsClient.setActiveProject);
+const mockedRemoveProject = vi.mocked(projectsClient.removeProject);
 const mockedListFloors = vi.mocked(floorsClient.listFloors);
 const mockedCreateFloor = vi.mocked(floorsClient.createFloor);
 const mockedRemoveFloor = vi.mocked(floorsClient.removeFloor);
@@ -79,6 +97,10 @@ describe('useAppStore', () => {
     useAppStore.setState({
       appName: 'maestrinho',
       isReady: true,
+      projects: [],
+      activeProjectId: null,
+      projectsBootstrapped: false,
+      createProjectOpen: false,
       workspace: null,
       worktrees: [],
       isBusy: false,
@@ -521,5 +543,101 @@ describe('useAppStore', () => {
     await inflight;
 
     expect(useAppStore.getState().edgeTraffic).toEqual({});
+  });
+
+  it('descarta resposta atrasada ao alternar rapidamente entre projetos e falha silenciosamente no bootstrap fora do Tauri', async () => {
+    mockedListProjects.mockRejectedValueOnce(new Error('tauri unavailable'));
+    await useAppStore.getState().bootstrapProjects();
+    expect(useAppStore.getState().projectsBootstrapped).toBe(true);
+    expect(useAppStore.getState().error).toBeNull();
+
+    const wsA: Workspace = {
+      ...makeWorkspace(),
+      id: 'ws-a',
+      name: 'Alpha',
+      projectRoot: 'D:\\Projetos\\Alpha',
+    };
+    const wsB: Workspace = {
+      ...makeWorkspace(),
+      id: 'ws-b',
+      name: 'Beta',
+      projectRoot: 'D:\\Projetos\\Beta',
+    };
+    useAppStore.setState({
+      projects: [
+        {
+          id: 'proj-a',
+          name: 'Alpha',
+          projectRoot: wsA.projectRoot,
+          lastOpenedAt: '2026-12-23T00:00:00Z',
+        },
+        {
+          id: 'proj-b',
+          name: 'Beta',
+          projectRoot: wsB.projectRoot,
+          lastOpenedAt: '2026-12-23T00:01:00Z',
+        },
+      ],
+      activeProjectId: null,
+      workspace: null,
+    });
+
+    const deferredA: { resolve?: (ws: Workspace) => void } = {};
+    mockedOpen
+      .mockImplementationOnce(
+        () =>
+          new Promise<Workspace>((resolve) => {
+            deferredA.resolve = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(wsB);
+    mockedListFloors.mockResolvedValue([]);
+    mockedSetActiveProject.mockResolvedValueOnce({
+      schemaVersion: 1,
+      activeProjectId: 'proj-b',
+      projects: useAppStore.getState().projects,
+    });
+
+    const switchA = useAppStore.getState().selectProject('proj-a');
+    const switchB = useAppStore.getState().selectProject('proj-b');
+    await switchB;
+    deferredA.resolve?.(wsA);
+    await switchA;
+
+    expect(useAppStore.getState().workspace?.id).toBe('ws-b');
+    expect(useAppStore.getState().activeProjectId).toBe('proj-b');
+    expect(mockedSetActiveProject).toHaveBeenCalledTimes(1);
+    expect(mockedSetActiveProject).toHaveBeenCalledWith('proj-b');
+
+    // createProject valida e persiste na lista; removeProject do ativo abre o proximo
+    mockedOpen.mockResolvedValueOnce(wsA);
+    mockedUpsertProject.mockResolvedValueOnce({
+      schemaVersion: 1,
+      activeProjectId: 'proj-a',
+      projects: useAppStore.getState().projects,
+    });
+    const created = await useAppStore.getState().createProject({
+      name: 'Alpha',
+      projectRoot: wsA.projectRoot,
+    });
+    expect(created).toBe(true);
+    expect(useAppStore.getState().activeProjectId).toBe('proj-a');
+
+    mockedRemoveProject.mockResolvedValueOnce({
+      schemaVersion: 1,
+      activeProjectId: 'proj-b',
+      projects: [
+        {
+          id: 'proj-b',
+          name: 'Beta',
+          projectRoot: wsB.projectRoot,
+          lastOpenedAt: '2026-12-23T00:01:00Z',
+        },
+      ],
+    });
+    mockedOpen.mockResolvedValueOnce(wsB);
+    await useAppStore.getState().removeProject('proj-a');
+    expect(useAppStore.getState().activeProjectId).toBe('proj-b');
+    expect(useAppStore.getState().workspace?.id).toBe('ws-b');
   });
 });

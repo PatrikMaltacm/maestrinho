@@ -16,8 +16,14 @@ export async function pickProjectRoot(): Promise<string | null> {
   return null;
 }
 
-export async function openWorkspace(projectRoot: string): Promise<Workspace> {
-  return invoke<Workspace>('workspace_open', { projectRoot });
+export async function openWorkspace(
+  projectRoot: string,
+  name?: string | null,
+): Promise<Workspace> {
+  return invoke<Workspace>('workspace_open', {
+    projectRoot,
+    name: name ?? null,
+  });
 }
 
 export async function loadWorkspace(projectRoot: string): Promise<Workspace> {

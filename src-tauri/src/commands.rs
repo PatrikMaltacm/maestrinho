@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::broker::protocol::{BrokerError, MessageEnvelope, PauseScope};
 use crate::broker::store::BrokerSnapshot;
@@ -18,15 +18,25 @@ use crate::floors::{
 use crate::notes::watcher::TauriNoteEventSink;
 use crate::notes::{self, NoteDocument, NoteError, NoteWatcherManager};
 use crate::persistence;
+use crate::projects::{self, ProjectRegistry};
 use crate::providers::{
     LaunchOptions, ProviderAuthStatus, ProviderError, ProviderInfo, ProviderLaunchSpec,
     ProviderRegistry,
 };
 use crate::pty::{PtyError, PtyManager, PtySpawnRequest, PtySpawnResponse};
 
+fn app_config_dir(app: &AppHandle) -> Result<std::path::PathBuf, WorkspaceError> {
+    app.path().app_config_dir().map_err(|err| {
+        WorkspaceError::Io(format!("falha ao resolver app_config_dir: {err}"))
+    })
+}
+
 #[tauri::command]
-pub fn workspace_open(project_root: String) -> Result<Workspace, WorkspaceError> {
-    persistence::workspace_open(&project_root)
+pub fn workspace_open(
+    project_root: String,
+    name: Option<String>,
+) -> Result<Workspace, WorkspaceError> {
+    persistence::workspace_open_with_name(&project_root, name.as_deref())
 }
 
 #[tauri::command]
@@ -37,6 +47,40 @@ pub fn workspace_load(project_root: String) -> Result<Workspace, WorkspaceError>
 #[tauri::command]
 pub fn workspace_save(project_root: String, workspace: Workspace) -> Result<(), WorkspaceError> {
     persistence::workspace_save(&project_root, &workspace)
+}
+
+#[tauri::command]
+pub fn projects_list(app: AppHandle) -> Result<ProjectRegistry, WorkspaceError> {
+    let config_dir = app_config_dir(&app)?;
+    projects::projects_list_in_dir(&config_dir)
+}
+
+#[tauri::command]
+pub fn projects_upsert(
+    app: AppHandle,
+    project_root: String,
+    name: String,
+) -> Result<ProjectRegistry, WorkspaceError> {
+    let config_dir = app_config_dir(&app)?;
+    projects::projects_upsert_in_dir(&config_dir, &project_root, &name)
+}
+
+#[tauri::command]
+pub fn projects_set_active(
+    app: AppHandle,
+    project_id: Option<String>,
+) -> Result<ProjectRegistry, WorkspaceError> {
+    let config_dir = app_config_dir(&app)?;
+    projects::projects_set_active_in_dir(&config_dir, project_id.as_deref())
+}
+
+#[tauri::command]
+pub fn projects_remove(
+    app: AppHandle,
+    project_id: String,
+) -> Result<ProjectRegistry, WorkspaceError> {
+    let config_dir = app_config_dir(&app)?;
+    projects::projects_remove_in_dir(&config_dir, &project_id)
 }
 
 pub fn sanitize_broker_env(env: &mut BTreeMap<String, String>) {

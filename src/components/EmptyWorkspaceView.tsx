@@ -2,7 +2,7 @@ interface EmptyWorkspaceViewProps {
   appName: string;
   isBusy: boolean;
   error: string | null;
-  onOpenProject: () => void;
+  onCreateProject: () => void;
   onDismissError: () => void;
 }
 
@@ -10,7 +10,7 @@ export function EmptyWorkspaceView({
   appName,
   isBusy,
   error,
-  onOpenProject,
+  onCreateProject,
   onDismissError,
 }: EmptyWorkspaceViewProps) {
   return (
@@ -23,8 +23,8 @@ export function EmptyWorkspaceView({
           {appName}
         </h1>
         <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-          Selecione uma pasta de projeto local para abrir ou inicializar o
-          workspace em <code className="text-zinc-200">.maestrinho/</code>.
+          Crie ou abra um projeto local para inicializar o workspace em{' '}
+          <code className="text-zinc-200">.maestrinho/</code>.
         </p>
 
         {error && (
@@ -46,11 +46,11 @@ export function EmptyWorkspaceView({
 
         <button
           type="button"
-          onClick={onOpenProject}
+          onClick={onCreateProject}
           disabled={isBusy}
           className="mt-6 inline-flex w-full items-center justify-center rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-medium text-zinc-950 transition hover:bg-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:ring-offset-2 focus:ring-offset-zinc-900 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {isBusy ? 'Abrindo projeto…' : 'Selecionar pasta do projeto'}
+          {isBusy ? 'Abrindo projeto…' : 'Novo projeto'}
         </button>
       </div>
     </main>
