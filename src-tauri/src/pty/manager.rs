@@ -688,6 +688,7 @@ mod tests {
             manager.spawn(
                 PtySpawnRequest {
                     id: Some("bad-cwd".to_string()),
+                    node_id: None,
                     floor_id: "floor-1".to_string(),
                     command: None,
                     args: Vec::new(),
@@ -723,6 +724,7 @@ mod tests {
             manager.spawn(
                 PtySpawnRequest {
                     id: Some("zero-size".to_string()),
+                    node_id: None,
                     floor_id: "floor-1".to_string(),
                     command: None,
                     args: Vec::new(),
@@ -757,6 +759,7 @@ mod tests {
             .spawn(
                 PtySpawnRequest {
                     id: Some("win-shell".to_string()),
+                    node_id: None,
                     floor_id: "floor-ground".to_string(),
                     command: Some("cmd.exe".to_string()),
                     args: Vec::new(),
@@ -825,6 +828,7 @@ mod tests {
             .spawn(
                 PtySpawnRequest {
                     id: Some("win-oneshot".to_string()),
+                    node_id: None,
                     floor_id: "floor-ground".to_string(),
                     command: Some("cmd.exe".to_string()),
                     args: vec!["/C".to_string(), "echo DONE_ONESHOT".to_string()],
@@ -875,6 +879,7 @@ mod tests {
                 .spawn(
                     PtySpawnRequest {
                         id: Some(id.to_string()),
+                        node_id: None,
                         floor_id: floor.to_string(),
                         command: Some("cmd.exe".to_string()),
                         args: Vec::new(),

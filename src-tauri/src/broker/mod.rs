@@ -1,0 +1,1089 @@
+pub mod protocol;
+pub mod store;
+pub mod transport;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::broker::protocol::{
+    AckStatus, AgentNodeStatus, BrokerCommand, BrokerError, BrokerRequest, BrokerResponse,
+    MessageEnvelope, PauseScope, DEFAULT_MAX_HOPS, DEFAULT_MAX_MESSAGES_PER_MINUTE,
+};
+use crate::broker::store::{
+    load_broker_state, read_blackboard_artifact, save_broker_state, utc_now_rfc3339,
+    write_blackboard_artifact, BrokerSnapshot, PersistedBrokerState, SlidingRateLimiter,
+};
+use crate::contracts::{CableEdge, CanvasNode};
+use crate::floors::FloorResourceCleanup;
+
+static MESSAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub const ENV_NODE_ID: &str = "MAESTRINHO_NODE_ID";
+pub const ENV_IPC_ADDR: &str = "MAESTRINHO_IPC_ADDR";
+pub const ENV_TOKEN: &str = "MAESTRINHO_TOKEN";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerInfo {
+    pub ipc_addr: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FloorTopology {
+    pub project_root: String,
+    pub floor_id: String,
+    pub floor_root: String,
+    #[serde(default)]
+    pub nodes: Vec<CanvasNode>,
+    #[serde(default)]
+    pub edges: Vec<CableEdge>,
+}
+
+#[derive(Debug, Clone)]
+struct NodeTokenEntry {
+    token: String,
+    floor_id: String,
+}
+
+#[derive(Debug, Default)]
+struct BrokerInner {
+    ipc_addr: Option<String>,
+    project_root: Option<String>,
+    floors: HashMap<String, FloorTopology>,
+    tokens: HashMap<String, NodeTokenEntry>,
+    session_to_node: HashMap<String, String>,
+    node_statuses: BTreeMap<String, AgentNodeStatus>,
+    state: PersistedBrokerState,
+    rate_limiter: SlidingRateLimiter,
+}
+
+pub fn generate_short_hex(byte_len: usize) -> Result<String, BrokerError> {
+    let mut bytes = vec![0u8; byte_len];
+    getrandom::fill(&mut bytes)
+        .map_err(|err| BrokerError::TransportFailed(format!("CSPRNG falhou: {err}")))?;
+    let mut out = String::with_capacity(byte_len * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    Ok(out)
+}
+
+pub fn generate_secure_token() -> Result<String, BrokerError> {
+    generate_short_hex(32)
+}
+
+/// Constant-time string comparison (XOR fold) preventing timing leaks on node tokens.
+pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn generate_message_id() -> String {
+    let seq = MESSAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let rand = generate_short_hex(4).unwrap_or_else(|_| format!("{seq:08x}"));
+    format!("msg-{}-{rand}", seq + 1)
+}
+
+fn find_authorized_cable<'a>(
+    edges: &'a [CableEdge],
+    from: &str,
+    to: &str,
+) -> Option<&'a CableEdge> {
+    edges.iter().find(|edge| {
+        edge.enabled
+            && ((edge.source_node_id == from && edge.target_node_id == to)
+                || (edge.bidirectional && edge.source_node_id == to && edge.target_node_id == from))
+    })
+}
+
+fn authorized_peers(edges: &[CableEdge], from: &str) -> Vec<serde_json::Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for edge in edges {
+        if !edge.enabled {
+            continue;
+        }
+        let peer = if edge.source_node_id == from {
+            Some(edge.target_node_id.as_str())
+        } else if edge.bidirectional && edge.target_node_id == from {
+            Some(edge.source_node_id.as_str())
+        } else {
+            None
+        };
+        if let Some(peer_id) = peer {
+            if seen.insert(peer_id.to_string()) {
+                out.push(serde_json::json!({
+                    "nodeId": peer_id,
+                    "cableId": edge.id,
+                    "bidirectional": edge.bidirectional,
+                    "manualGate": edge.manual_gate,
+                }));
+            }
+        }
+    }
+    out
+}
+
+pub struct MessageBroker {
+    inner: Mutex<BrokerInner>,
+    max_hops: u32,
+    max_messages_per_minute: usize,
+}
+
+impl Default for MessageBroker {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_HOPS, DEFAULT_MAX_MESSAGES_PER_MINUTE)
+    }
+}
+
+impl MessageBroker {
+    pub fn new(max_hops: u32, max_messages_per_minute: usize) -> Self {
+        Self {
+            inner: Mutex::new(BrokerInner::default()),
+            max_hops,
+            max_messages_per_minute,
+        }
+    }
+
+    pub fn set_ipc_addr(&self, addr: String) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .ipc_addr = Some(addr);
+    }
+
+    pub fn info(&self) -> BrokerInfo {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        BrokerInfo {
+            ipc_addr: guard.ipc_addr.clone(),
+        }
+    }
+
+    pub fn sync_topology(&self, topology: FloorTopology) -> Result<(), BrokerError> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let project_changed = guard.project_root.as_deref() != Some(topology.project_root.as_str());
+        if project_changed {
+            let loaded = load_broker_state(&topology.project_root)?;
+            guard.project_root = Some(topology.project_root.clone());
+            guard.state = loaded;
+            guard.floors.clear();
+            guard.tokens.clear();
+            guard.session_to_node.clear();
+            guard.node_statuses.clear();
+        }
+        guard
+            .floors
+            .insert(topology.floor_id.clone(), topology);
+        Ok(())
+    }
+
+    pub fn issue_node_token(&self, node_id: &str, floor_id: &str) -> Result<String, BrokerError> {
+        if node_id.trim().is_empty() || floor_id.trim().is_empty() {
+            return Err(BrokerError::InvalidPayload(
+                "nodeId e floorId são obrigatórios para emitir token".to_string(),
+            ));
+        }
+        let token = generate_secure_token()?;
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.tokens.insert(
+            node_id.to_string(),
+            NodeTokenEntry {
+                token: token.clone(),
+                floor_id: floor_id.to_string(),
+            },
+        );
+        Ok(token)
+    }
+
+    pub fn bind_session_node(&self, session_id: &str, node_id: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .session_to_node
+            .insert(session_id.to_string(), node_id.to_string());
+    }
+
+    pub fn env_for_node(
+        &self,
+        node_id: &str,
+        floor_id: &str,
+    ) -> Result<BTreeMap<String, String>, BrokerError> {
+        let token = self.issue_node_token(node_id, floor_id)?;
+        let ipc_addr = self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .ipc_addr
+            .clone()
+            .unwrap_or_default();
+
+        let mut env = BTreeMap::new();
+        env.insert(ENV_NODE_ID.to_string(), node_id.to_string());
+        env.insert(ENV_IPC_ADDR.to_string(), ipc_addr);
+        env.insert(ENV_TOKEN.to_string(), token);
+        Ok(env)
+    }
+
+    pub fn revoke_node_token(&self, node_id: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.tokens.remove(node_id);
+        guard.node_statuses.remove(node_id);
+        guard.session_to_node.retain(|_, n| n != node_id);
+    }
+
+    pub fn revoke_by_session(&self, session_id: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(node_id) = guard.session_to_node.remove(session_id) {
+            guard.tokens.remove(&node_id);
+            guard.node_statuses.remove(&node_id);
+        }
+    }
+
+    pub fn revoke_floor_tokens(&self, floor_id: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let removed_nodes: Vec<String> = guard
+            .tokens
+            .iter()
+            .filter(|(_, entry)| entry.floor_id == floor_id)
+            .map(|(node_id, _)| node_id.clone())
+            .collect();
+        for node_id in removed_nodes {
+            guard.tokens.remove(&node_id);
+            guard.node_statuses.remove(&node_id);
+            guard.session_to_node.retain(|_, n| n != &node_id);
+        }
+        guard.floors.remove(floor_id);
+    }
+
+    pub fn snapshot(&self) -> BrokerSnapshot {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut active_nodes: Vec<String> = guard.tokens.keys().cloned().collect();
+        active_nodes.sort();
+        BrokerSnapshot {
+            ipc_addr: guard.ipc_addr.clone(),
+            paused_global: guard.state.paused_global,
+            paused_floors: guard.state.paused_floors.iter().cloned().collect(),
+            paused_cables: guard.state.paused_cables.iter().cloned().collect(),
+            messages: guard.state.messages.clone(),
+            node_statuses: guard.node_statuses.clone(),
+            active_nodes,
+        }
+    }
+
+    pub fn set_paused(&self, scope: PauseScope, paused: bool) -> Result<BrokerSnapshot, BrokerError> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        match scope {
+            PauseScope::Global => guard.state.paused_global = paused,
+            PauseScope::Floor(floor_id) => {
+                if paused {
+                    guard.state.paused_floors.insert(floor_id);
+                } else {
+                    guard.state.paused_floors.remove(&floor_id);
+                }
+            }
+            PauseScope::Cable(cable_id) => {
+                if paused {
+                    guard.state.paused_cables.insert(cable_id);
+                } else {
+                    guard.state.paused_cables.remove(&cable_id);
+                }
+            }
+        }
+        if let Some(ref project_root) = guard.project_root {
+            save_broker_state(project_root, &guard.state)?;
+        }
+        let mut active_nodes: Vec<String> = guard.tokens.keys().cloned().collect();
+        active_nodes.sort();
+        Ok(BrokerSnapshot {
+            ipc_addr: guard.ipc_addr.clone(),
+            paused_global: guard.state.paused_global,
+            paused_floors: guard.state.paused_floors.iter().cloned().collect(),
+            paused_cables: guard.state.paused_cables.iter().cloned().collect(),
+            messages: guard.state.messages.clone(),
+            node_statuses: guard.node_statuses.clone(),
+            active_nodes,
+        })
+    }
+
+    pub fn approve_message(&self, message_id: &str) -> Result<MessageEnvelope, BrokerError> {
+        self.decide_gated_message(message_id, AckStatus::Queued)
+    }
+
+    pub fn reject_message(&self, message_id: &str) -> Result<MessageEnvelope, BrokerError> {
+        self.decide_gated_message(message_id, AckStatus::Rejected)
+    }
+
+    fn decide_gated_message(
+        &self,
+        message_id: &str,
+        next_status: AckStatus,
+    ) -> Result<MessageEnvelope, BrokerError> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let project_root = guard.project_root.clone();
+        let idx = guard
+            .state
+            .messages
+            .iter()
+            .position(|m| m.id == message_id)
+            .ok_or_else(|| BrokerError::NotFound(message_id.to_string()))?;
+
+        if guard.state.messages[idx].ack_status != AckStatus::AwaitingApproval {
+            return Err(BrokerError::InvalidTransition(format!(
+                "mensagem '{message_id}' não está em awaitingApproval"
+            )));
+        }
+
+        let updated = {
+            let msg = &mut guard.state.messages[idx];
+            msg.ack_status = next_status;
+            msg.updated_at = utc_now_rfc3339();
+            msg.clone()
+        };
+
+        if let Some(ref root) = project_root {
+            save_broker_state(root, &guard.state)?;
+        }
+        Ok(updated)
+    }
+
+    pub fn handle_request(&self, req: BrokerRequest) -> BrokerResponse {
+        match self.dispatch(req) {
+            Ok(val) => BrokerResponse::success(val),
+            Err(err) => BrokerResponse::failure(err),
+        }
+    }
+
+    fn dispatch(&self, req: BrokerRequest) -> Result<serde_json::Value, BrokerError> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+
+        // Constant-time authentication bound to exact `from` node ID (prevents spoofing).
+        let floor_id = match guard.tokens.get(&req.from) {
+            Some(entry) if constant_time_eq(&entry.token, &req.token) => entry.floor_id.clone(),
+            _ => {
+                return Err(BrokerError::Unauthorized(
+                    "token inválido ou ausente para o nó informado".to_string(),
+                ));
+            }
+        };
+
+        match req.command {
+            BrokerCommand::Peers => {
+                let peers = guard
+                    .floors
+                    .get(&floor_id)
+                    .map(|topo| authorized_peers(&topo.edges, &req.from))
+                    .unwrap_or_default();
+                Ok(serde_json::json!({ "peers": peers }))
+            }
+            BrokerCommand::Send {
+                to,
+                message_type,
+                summary,
+                body,
+                thread_id,
+                parent_message_id,
+            } => {
+                if summary.trim().is_empty() {
+                    return Err(BrokerError::InvalidPayload("summary vazio".to_string()));
+                }
+                if guard.state.paused_global {
+                    return Err(BrokerError::QueuePaused("fila global pausada".to_string()));
+                }
+                if guard.state.paused_floors.contains(&floor_id) {
+                    return Err(BrokerError::QueuePaused(format!(
+                        "fila do floor '{floor_id}' pausada"
+                    )));
+                }
+
+                let topo = guard.floors.get(&floor_id).ok_or_else(|| {
+                    BrokerError::NotFound(format!("topologia do floor '{floor_id}' não sincronizada"))
+                })?;
+                let cable = find_authorized_cable(&topo.edges, &req.from, &to)
+                    .cloned()
+                    .ok_or_else(|| {
+                        BrokerError::AclDenied(format!(
+                            "nenhum cabo habilitado autoriza '{}' -> '{}'",
+                            req.from, to
+                        ))
+                    })?;
+                let floor_root = topo.floor_root.clone();
+
+                if guard.state.paused_cables.contains(&cable.id) {
+                    return Err(BrokerError::QueuePaused(format!(
+                        "fila do cabo '{}' pausada",
+                        cable.id
+                    )));
+                }
+
+                let (resolved_thread_id, hop_count) = match parent_message_id {
+                    Some(ref parent_id) => {
+                        let parent = guard
+                            .state
+                            .messages
+                            .iter()
+                            .find(|m| m.id == *parent_id)
+                            .ok_or_else(|| BrokerError::NotFound(parent_id.clone()))?;
+                        (parent.thread_id.clone(), parent.hop_count.saturating_add(1))
+                    }
+                    None => (
+                        thread_id
+                            .filter(|t| !t.trim().is_empty())
+                            .unwrap_or_else(generate_message_id),
+                        0,
+                    ),
+                };
+
+                if hop_count >= self.max_hops {
+                    return Err(BrokerError::MaxHopsExceeded(format!(
+                        "hopCount {hop_count} atingiu maxHops {}",
+                        self.max_hops
+                    )));
+                }
+
+                guard.rate_limiter.check_and_record(
+                    &req.from,
+                    &cable.id,
+                    Instant::now(),
+                    self.max_messages_per_minute,
+                )?;
+
+                let now = utc_now_rfc3339();
+                let id = generate_message_id();
+                let initial_status = if cable.manual_gate {
+                    AckStatus::AwaitingApproval
+                } else {
+                    AckStatus::Queued
+                };
+                let mut envelope = MessageEnvelope {
+                    id: id.clone(),
+                    floor_id: floor_id.clone(),
+                    from: req.from,
+                    to,
+                    cable_id: cable.id,
+                    message_type,
+                    summary: summary.trim().to_string(),
+                    artifact_path: format!(".maestrinho/messages/{id}.md"),
+                    thread_id: resolved_thread_id,
+                    hop_count,
+                    max_hops: self.max_hops,
+                    ack_status: initial_status,
+                    created_at: now.clone(),
+                    updated_at: now,
+                };
+
+                let artifact_path = write_blackboard_artifact(&floor_root, &envelope, &body)?;
+                envelope.artifact_path = artifact_path;
+
+                guard.state.messages.push(envelope.clone());
+                if let Some(ref project_root) = guard.project_root {
+                    if let Err(err) = save_broker_state(project_root, &guard.state) {
+                        guard.state.messages.pop();
+                        return Err(err);
+                    }
+                }
+
+                serde_json::to_value(envelope).map_err(|err| BrokerError::Io(err.to_string()))
+            }
+            BrokerCommand::Read { message_id } => {
+                let envelope = guard
+                    .state
+                    .messages
+                    .iter()
+                    .find(|m| m.id == message_id)
+                    .cloned()
+                    .ok_or_else(|| BrokerError::NotFound(message_id))?;
+
+                if req.from != envelope.from && req.from != envelope.to {
+                    return Err(BrokerError::AclDenied(format!(
+                        "nó '{}' não participa da mensagem '{}'",
+                        req.from, envelope.id
+                    )));
+                }
+                if envelope.ack_status == AckStatus::AwaitingApproval && req.from == envelope.to {
+                    return Err(BrokerError::AclDenied(
+                        "mensagem aguardando aprovação manual no cabo".to_string(),
+                    ));
+                }
+
+                let floor_root = guard
+                    .floors
+                    .get(&envelope.floor_id)
+                    .map(|t| t.floor_root.clone())
+                    .ok_or_else(|| BrokerError::NotFound(envelope.floor_id.clone()))?;
+                let content = read_blackboard_artifact(&floor_root, &envelope.artifact_path)?;
+                Ok(serde_json::json!({
+                    "envelope": envelope,
+                    "content": content,
+                }))
+            }
+            BrokerCommand::Inbox { include_done } => {
+                let messages: Vec<MessageEnvelope> = guard
+                    .state
+                    .messages
+                    .iter()
+                    .filter(|m| {
+                        m.to == req.from
+                            && m.ack_status != AckStatus::AwaitingApproval
+                            && m.ack_status != AckStatus::Rejected
+                            && (include_done || m.ack_status != AckStatus::Done)
+                    })
+                    .cloned()
+                    .collect();
+                Ok(serde_json::json!({ "messages": messages }))
+            }
+            BrokerCommand::Ack { message_id, status } => {
+                let project_root = guard.project_root.clone();
+                let idx = guard
+                    .state
+                    .messages
+                    .iter()
+                    .position(|m| m.id == message_id)
+                    .ok_or_else(|| BrokerError::NotFound(message_id.clone()))?;
+
+                if guard.state.messages[idx].to != req.from {
+                    return Err(BrokerError::AclDenied(format!(
+                        "somente o destinatário '{}' pode dar ack",
+                        guard.state.messages[idx].to
+                    )));
+                }
+
+                let current = guard.state.messages[idx].ack_status;
+                let valid = matches!(
+                    (current, status),
+                    (AckStatus::Queued | AckStatus::Delivered, AckStatus::Acked)
+                        | (
+                            AckStatus::Queued | AckStatus::Delivered | AckStatus::Acked,
+                            AckStatus::Done
+                        )
+                );
+                if !valid {
+                    return Err(BrokerError::InvalidTransition(format!(
+                        "transição inválida de {:?} para {:?}",
+                        current, status
+                    )));
+                }
+
+                let updated = {
+                    let msg = &mut guard.state.messages[idx];
+                    msg.ack_status = status;
+                    msg.updated_at = utc_now_rfc3339();
+                    msg.clone()
+                };
+                if let Some(ref root) = project_root {
+                    save_broker_state(root, &guard.state)?;
+                }
+                serde_json::to_value(updated).map_err(|err| BrokerError::Io(err.to_string()))
+            }
+            BrokerCommand::UpdateStatus { status } => {
+                guard.node_statuses.insert(req.from.clone(), status);
+                Ok(serde_json::json!({ "nodeId": req.from, "status": status }))
+            }
+        }
+    }
+}
+
+pub struct BrokerFloorCleanup {
+    broker: Arc<MessageBroker>,
+}
+
+impl BrokerFloorCleanup {
+    pub fn new(broker: Arc<MessageBroker>) -> Self {
+        Self { broker }
+    }
+}
+
+impl FloorResourceCleanup for BrokerFloorCleanup {
+    fn cleanup_floor(&self, floor_id: &str) -> Result<(), String> {
+        self.broker.revoke_floor_tokens(floor_id);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+    use crate::broker::protocol::MessageType;
+    use crate::broker::transport::{send_ipc_request, BrokerServer};
+    use crate::contracts::{CableKind, NodeKind};
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "maestrinho-broker-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_node(id: &str) -> CanvasNode {
+        CanvasNode {
+            id: id.to_string(),
+            title: id.to_string(),
+            kind: NodeKind::Agent,
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 200.0,
+            provider: None,
+            content_ref: None,
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    fn setup_topology(root: &Path, edges: Vec<CableEdge>) -> FloorTopology {
+        let root_str = root.to_string_lossy().into_owned();
+        FloorTopology {
+            project_root: root_str.clone(),
+            floor_id: "floor-ground".to_string(),
+            floor_root: root_str,
+            nodes: vec![make_node("qa"), make_node("sm"), make_node("dev")],
+            edges,
+        }
+    }
+
+    fn edge(id: &str, from: &str, to: &str, bidirectional: bool, manual_gate: bool) -> CableEdge {
+        CableEdge {
+            id: id.to_string(),
+            source_node_id: from.to_string(),
+            target_node_id: to.to_string(),
+            kind: CableKind::Control,
+            label: None,
+            enabled: true,
+            bidirectional,
+            manual_gate,
+        }
+    }
+
+    #[test]
+    fn named_pipe_roundtrip_acl_blackboard_ack_and_status() {
+        let dir = TempDirGuard::new("Área Café");
+        let broker = Arc::new(MessageBroker::new(4, 20));
+        broker
+            .sync_topology(setup_topology(
+                dir.path(),
+                vec![
+                    edge("e-qa-sm", "qa", "sm", false, false),
+                    edge("e-sm-dev", "sm", "dev", true, false),
+                ],
+            ))
+            .expect("sync topology");
+
+        let qa_tok = broker.issue_node_token("qa", "floor-ground").expect("qa token");
+        let sm_tok = broker.issue_node_token("sm", "floor-ground").expect("sm token");
+        let dev_tok = broker.issue_node_token("dev", "floor-ground").expect("dev token");
+        assert!(constant_time_eq(&qa_tok, &qa_tok));
+        assert!(!constant_time_eq(&qa_tok, &sm_tok));
+
+        let mut server = BrokerServer::start(Arc::clone(&broker)).expect("start pipe server");
+        let addr = server.ipc_addr().to_string();
+
+        // Wrong token / spoofing rejected.
+        let bad_auth = send_ipc_request(
+            &addr,
+            &BrokerRequest {
+                token: sm_tok.clone(),
+                from: "qa".to_string(),
+                command: BrokerCommand::Peers,
+            },
+        )
+        .expect("ipc response");
+        assert!(!bad_auth.ok);
+        assert!(matches!(bad_auth.error, Some(BrokerError::Unauthorized(_))));
+
+        // Peers obey directional and bidirectional ACL.
+        let qa_peers = send_ipc_request(
+            &addr,
+            &BrokerRequest {
+                token: qa_tok.clone(),
+                from: "qa".to_string(),
+                command: BrokerCommand::Peers,
+            },
+        )
+        .expect("qa peers");
+        assert!(qa_peers.ok);
+        assert_eq!(qa_peers.data.unwrap()["peers"].as_array().unwrap().len(), 1);
+
+        let dev_peers = send_ipc_request(
+            &addr,
+            &BrokerRequest {
+                token: dev_tok.clone(),
+                from: "dev".to_string(),
+                command: BrokerCommand::Peers,
+            },
+        )
+        .expect("dev peers");
+        assert_eq!(dev_peers.data.unwrap()["peers"].as_array().unwrap().len(), 1);
+
+        // Unauthorized send (qa -> dev has no cable).
+        let denied = send_ipc_request(
+            &addr,
+            &BrokerRequest {
+                token: qa_tok.clone(),
+                from: "qa".to_string(),
+                command: BrokerCommand::Send {
+                    to: "dev".to_string(),
+                    message_type: MessageType::Task,
+                    summary: "nope".to_string(),
+                    body: "blocked".to_string(),
+                    thread_id: None,
+                    parent_message_id: None,
+                },
+            },
+        )
+        .expect("denied send");
+        assert!(matches!(denied.error, Some(BrokerError::AclDenied(_))));
+
+        // Authorized send qa -> sm writes Blackboard markdown file.
+        let sent = send_ipc_request(
+            &addr,
+            &BrokerRequest {
+                token: qa_tok,
+                from: "qa".to_string(),
+                command: BrokerCommand::Send {
+                    to: "sm".to_string(),
+                    message_type: MessageType::Handoff,
+                    summary: "Revisar bug".to_string(),
+                    body: "Detalhes longos do bug com acentuação: ação!".to_string(),
+                    thread_id: None,
+                    parent_message_id: None,
+                },
+            },
+        )
+        .expect("sent");
+        assert!(sent.ok);
+        let env: MessageEnvelope =
+            serde_json::from_value(sent.data.unwrap()).expect("deserialize envelope");
+        assert_eq!(env.ack_status, AckStatus::Queued);
+        assert!(dir.path().join(&env.artifact_path).is_file());
+
+        // Non-participant cannot read message.
+        let dev_read = send_ipc_request(
+            &addr,
+            &BrokerRequest {
+                token: dev_tok,
+                from: "dev".to_string(),
+                command: BrokerCommand::Read {
+                    message_id: env.id.clone(),
+                },
+            },
+        )
+        .expect("dev read");
+        assert!(matches!(dev_read.error, Some(BrokerError::AclDenied(_))));
+
+        // Recipient reads Blackboard content and transitions queued -> acked -> done.
+        let sm_read = send_ipc_request(
+            &addr,
+            &BrokerRequest {
+                token: sm_tok.clone(),
+                from: "sm".to_string(),
+                command: BrokerCommand::Read {
+                    message_id: env.id.clone(),
+                },
+            },
+        )
+        .expect("sm read");
+        assert!(sm_read.ok);
+        assert!(sm_read.data.unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("Detalhes longos"));
+
+        let acked = send_ipc_request(
+            &addr,
+            &BrokerRequest {
+                token: sm_tok.clone(),
+                from: "sm".to_string(),
+                command: BrokerCommand::Ack {
+                    message_id: env.id.clone(),
+                    status: AckStatus::Acked,
+                },
+            },
+        )
+        .expect("ack");
+        assert!(acked.ok);
+
+        let done = send_ipc_request(
+            &addr,
+            &BrokerRequest {
+                token: sm_tok.clone(),
+                from: "sm".to_string(),
+                command: BrokerCommand::Ack {
+                    message_id: env.id.clone(),
+                    status: AckStatus::Done,
+                },
+            },
+        )
+        .expect("done");
+        assert!(done.ok);
+
+        let status_res = send_ipc_request(
+            &addr,
+            &BrokerRequest {
+                token: sm_tok,
+                from: "sm".to_string(),
+                command: BrokerCommand::UpdateStatus {
+                    status: AgentNodeStatus::Idle,
+                },
+            },
+        )
+        .expect("update status");
+        assert!(status_res.ok);
+        assert_eq!(
+            broker.snapshot().node_statuses.get("sm"),
+            Some(&AgentNodeStatus::Idle)
+        );
+
+        server.stop();
+    }
+
+    #[test]
+    fn enforces_manual_gate_max_hops_rate_limit_pause_and_persistence_reload() {
+        let dir = TempDirGuard::new("guards");
+        let broker = MessageBroker::new(2, 2);
+        broker
+            .sync_topology(setup_topology(
+                dir.path(),
+                vec![
+                    edge("e-gated", "qa", "sm", false, true),
+                    edge("e-fast", "sm", "dev", true, false),
+                ],
+            ))
+            .expect("sync");
+
+        let qa_tok = broker.issue_node_token("qa", "floor-ground").expect("qa");
+        let sm_tok = broker.issue_node_token("sm", "floor-ground").expect("sm");
+        let dev_tok = broker.issue_node_token("dev", "floor-ground").expect("dev");
+
+        // Manual gate puts message in awaitingApproval, hidden from recipient inbox until approved.
+        let gated = broker.handle_request(BrokerRequest {
+            token: qa_tok.clone(),
+            from: "qa".to_string(),
+            command: BrokerCommand::Send {
+                to: "sm".to_string(),
+                message_type: MessageType::Task,
+                summary: "Abrir issue".to_string(),
+                body: "corpo".to_string(),
+                thread_id: None,
+                parent_message_id: None,
+            },
+        });
+        let gated_env: MessageEnvelope =
+            serde_json::from_value(gated.data.unwrap()).expect("gated envelope");
+        assert_eq!(gated_env.ack_status, AckStatus::AwaitingApproval);
+
+        let inbox_before = broker.handle_request(BrokerRequest {
+            token: sm_tok.clone(),
+            from: "sm".to_string(),
+            command: BrokerCommand::Inbox { include_done: false },
+        });
+        assert_eq!(
+            inbox_before.data.unwrap()["messages"].as_array().unwrap().len(),
+            0
+        );
+
+        let approved = broker.approve_message(&gated_env.id).expect("approve");
+        assert_eq!(approved.ack_status, AckStatus::Queued);
+
+        // Second gated message gets rejected.
+        let gated2 = broker.handle_request(BrokerRequest {
+            token: qa_tok,
+            from: "qa".to_string(),
+            command: BrokerCommand::Send {
+                to: "sm".to_string(),
+                message_type: MessageType::Note,
+                summary: "Rejeitar".to_string(),
+                body: "corpo".to_string(),
+                thread_id: None,
+                parent_message_id: None,
+            },
+        });
+        let gated2_env: MessageEnvelope =
+            serde_json::from_value(gated2.data.unwrap()).expect("gated2");
+        assert_eq!(
+            broker.reject_message(&gated2_env.id).expect("reject").ack_status,
+            AckStatus::Rejected
+        );
+
+        // max_hops == 2: hop 0 OK, hop 1 OK, hop 2 rejected.
+        let h0: MessageEnvelope = serde_json::from_value(
+            broker
+                .handle_request(BrokerRequest {
+                    token: sm_tok.clone(),
+                    from: "sm".to_string(),
+                    command: BrokerCommand::Send {
+                        to: "dev".to_string(),
+                        message_type: MessageType::Task,
+                        summary: "h0".to_string(),
+                        body: "b".to_string(),
+                        thread_id: None,
+                        parent_message_id: None,
+                    },
+                })
+                .data
+                .unwrap(),
+        )
+        .expect("h0");
+        let h1: MessageEnvelope = serde_json::from_value(
+            broker
+                .handle_request(BrokerRequest {
+                    token: dev_tok.clone(),
+                    from: "dev".to_string(),
+                    command: BrokerCommand::Send {
+                        to: "sm".to_string(),
+                        message_type: MessageType::Review,
+                        summary: "h1".to_string(),
+                        body: "b".to_string(),
+                        thread_id: None,
+                        parent_message_id: Some(h0.id),
+                    },
+                })
+                .data
+                .unwrap(),
+        )
+        .expect("h1");
+        let h2 = broker.handle_request(BrokerRequest {
+            token: sm_tok.clone(),
+            from: "sm".to_string(),
+            command: BrokerCommand::Send {
+                to: "dev".to_string(),
+                message_type: MessageType::Task,
+                summary: "h2".to_string(),
+                body: "b".to_string(),
+                thread_id: None,
+                parent_message_id: Some(h1.id),
+            },
+        });
+        assert!(matches!(h2.error, Some(BrokerError::MaxHopsExceeded(_))));
+
+        // Rate limit == 2/min for sm on e-fast: send 1 more OK, then 3rd fails RateLimited.
+        assert!(broker
+            .handle_request(BrokerRequest {
+                token: sm_tok.clone(),
+                from: "sm".to_string(),
+                command: BrokerCommand::Send {
+                    to: "dev".to_string(),
+                    message_type: MessageType::Status,
+                    summary: "s2".to_string(),
+                    body: "b".to_string(),
+                    thread_id: None,
+                    parent_message_id: None,
+                },
+            })
+            .ok);
+        let limited = broker.handle_request(BrokerRequest {
+            token: sm_tok.clone(),
+            from: "sm".to_string(),
+            command: BrokerCommand::Send {
+                to: "dev".to_string(),
+                message_type: MessageType::Status,
+                summary: "s3".to_string(),
+                body: "b".to_string(),
+                thread_id: None,
+                parent_message_id: None,
+            },
+        });
+        assert!(matches!(limited.error, Some(BrokerError::RateLimited(_))));
+
+        // Pause global blocks send; resume restores.
+        broker.set_paused(PauseScope::Global, true).expect("pause");
+        let paused = broker.handle_request(BrokerRequest {
+            token: dev_tok,
+            from: "dev".to_string(),
+            command: BrokerCommand::Send {
+                to: "sm".to_string(),
+                message_type: MessageType::Note,
+                summary: "blocked".to_string(),
+                body: "b".to_string(),
+                thread_id: None,
+                parent_message_id: None,
+            },
+        });
+        assert!(matches!(paused.error, Some(BrokerError::QueuePaused(_))));
+
+        // Reload persisted broker-state.json into a brand-new MessageBroker instance.
+        let reloaded = MessageBroker::default();
+        reloaded
+            .sync_topology(setup_topology(dir.path(), vec![]))
+            .expect("reload state");
+        let snap = reloaded.snapshot();
+        assert!(snap.paused_global);
+        assert!(snap.messages.iter().any(|m| m.id == gated_env.id && m.ack_status == AckStatus::Queued));
+        assert!(snap.active_nodes.is_empty());
+    }
+
+    #[test]
+    fn refuses_corrupted_broker_state_and_ntfs_junction_escape() {
+        let dir = TempDirGuard::new("corrupt");
+        let messages_dir = dir.path().join(".maestrinho").join("messages");
+        fs::create_dir_all(&messages_dir).expect("create messages dir");
+        let state_file = messages_dir.join("broker-state.json");
+        fs::write(&state_file, "{broken").expect("write corrupted state");
+
+        let broker = MessageBroker::default();
+        assert!(matches!(
+            broker.sync_topology(setup_topology(dir.path(), vec![])),
+            Err(BrokerError::Corrupted(_))
+        ));
+        assert_eq!(fs::read_to_string(&state_file).expect("read back"), "{broken");
+
+        #[cfg(windows)]
+        {
+            use std::process::Command;
+
+            let proj = TempDirGuard::new("junc-proj");
+            let ext = TempDirGuard::new("junc-ext");
+            let link = proj.path().join(".maestrinho");
+            let status = Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(ext.path())
+                .status()
+                .expect("mklink /J");
+            assert!(status.success());
+
+            let res = store::resolve_safe_message_path(
+                &proj.path().to_string_lossy(),
+                ".maestrinho/messages/m1.md",
+                false,
+            );
+            let _ = fs::remove_dir(&link);
+            assert!(matches!(res, Err(BrokerError::InvalidPath(_))));
+        }
+    }
+}

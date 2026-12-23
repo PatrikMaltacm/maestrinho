@@ -69,10 +69,16 @@ export function isProviderError(value: unknown): value is ProviderError {
 export function toPtySpawnRequest(
   spec: ProviderLaunchSpec,
   floorId: string,
-  extras?: { id?: string | null; cols?: number | null; rows?: number | null },
+  extras?: {
+    id?: string | null;
+    nodeId?: string | null;
+    cols?: number | null;
+    rows?: number | null;
+  },
 ): PtySpawnRequest {
   return {
     id: extras?.id ?? null,
+    nodeId: extras?.nodeId ?? null,
     floorId,
     command: spec.command,
     args: spec.args,

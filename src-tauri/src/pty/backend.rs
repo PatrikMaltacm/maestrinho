@@ -88,6 +88,8 @@ pub fn validate_cwd(cwd: &str) -> Result<PathBuf, PtyError> {
 #[serde(rename_all = "camelCase")]
 pub struct PtySpawnRequest {
     pub id: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
     pub floor_id: String,
     pub command: Option<String>,
     #[serde(default)]
