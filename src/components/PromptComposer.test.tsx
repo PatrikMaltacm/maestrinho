@@ -210,4 +210,69 @@ describe('PromptComposer', () => {
       window.removeEventListener('keydown', windowEscape);
     }
   });
+
+  it('aborts writeToNode when Floor switches or component unmounts while readNote is pending', async () => {
+    const deferred: {
+      resolve?: (value: Awaited<ReturnType<typeof readNote>>) => void;
+    } = {};
+    vi.mocked(readNote).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    const writeSpy = vi
+      .spyOn(terminalSessions, 'writeToNode')
+      .mockResolvedValue(true);
+
+    const { rerender } = render(
+      <PromptComposer
+        floorId="floor-ground"
+        floorRoot={'D:\\Projeto'}
+        nodes={nodes}
+        liftedNodeId={null}
+        dockedNodeId={null}
+        focusedNodeId="term-dev"
+        brokerSnapshot={null}
+        onRefreshBroker={vi.fn(async () => undefined)}
+        onApproveMessage={vi.fn(async () => undefined)}
+        onRejectMessage={vi.fn(async () => undefined)}
+      />,
+    );
+
+    const input = screen.getByLabelText('Prompt Composer') as HTMLTextAreaElement;
+    fireEvent.change(input, {
+      target: { value: '@qa leia @spec-cafe', selectionStart: 19 },
+    });
+    fireEvent.click(screen.getByLabelText('Enviar prompt'));
+
+    await waitFor(() => expect(readNote).toHaveBeenCalledTimes(1));
+
+    // Switch Floor before readNote resolves.
+    rerender(
+      <PromptComposer
+        floorId="floor-feature"
+        floorRoot={'D:\\Projeto\\.worktrees\\feature'}
+        nodes={nodes}
+        liftedNodeId={null}
+        dockedNodeId={null}
+        focusedNodeId="term-dev"
+        brokerSnapshot={null}
+        onRefreshBroker={vi.fn(async () => undefined)}
+        onApproveMessage={vi.fn(async () => undefined)}
+        onRejectMessage={vi.fn(async () => undefined)}
+      />,
+    );
+
+    deferred.resolve?.({
+      contentRef: '.maestrinho/notes/spec-cafe.md',
+      absolutePath: 'D:\\Projeto\\.maestrinho\\notes\\spec-cafe.md',
+      content: 'Conteúdo stale',
+      hash: 'xyz',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(writeSpy).not.toHaveBeenCalled();
+  });
 });

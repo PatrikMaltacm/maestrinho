@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -189,6 +190,21 @@ export function PromptComposer({
   onRejectMessage,
 }: PromptComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const mountedRef = useRef(true);
+  const latestFloorIdRef = useRef(floorId);
+  const latestFloorRootRef = useRef(floorRoot);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    latestFloorIdRef.current = floorId;
+    latestFloorRootRef.current = floorRoot;
+  }, [floorId, floorRoot]);
   const [text, setText] = useState('');
   const [cursor, setCursor] = useState(0);
   const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
@@ -312,6 +328,13 @@ export function PromptComposer({
       (item) => item.category === 'note' && slugs.includes(item.slug),
     );
 
+    const originFloorId = floorId;
+    const originFloorRoot = floorRoot;
+    const isStale = () =>
+      !mountedRef.current ||
+      latestFloorIdRef.current !== originFloorId ||
+      latestFloorRootRef.current !== originFloorRoot;
+
     setSending(true);
     setInlineError(null);
     try {
@@ -322,7 +345,10 @@ export function PromptComposer({
           setSending(false);
           return;
         }
-        const doc = await readNote(floorRoot, noteItem.node.contentRef);
+        const doc = await readNote(originFloorRoot, noteItem.node.contentRef);
+        if (isStale()) {
+          return;
+        }
         attachedNotes.push({
           slug: noteItem.slug,
           contentRef: doc.contentRef,
@@ -332,11 +358,19 @@ export function PromptComposer({
 
       const payload = formatPromptPayloadForPty(text, attachedNotes);
       if (payload === '\r') {
-        setSending(false);
+        if (!isStale()) {
+          setSending(false);
+        }
         return;
       }
 
+      if (isStale()) {
+        return;
+      }
       const sent = await terminalSessions.writeToNode(resolvedTarget.id, payload);
+      if (isStale()) {
+        return;
+      }
       if (!sent) {
         setInlineError(
           `Terminal "${resolvedTarget.title}" não está em execução.`,
@@ -349,11 +383,16 @@ export function PromptComposer({
       setCursor(0);
       setMentionDismissed(false);
     } catch (err: unknown) {
+      if (isStale()) {
+        return;
+      }
       setInlineError(
         isNoteError(err) ? err.message : formatErrorMessage(err),
       );
     } finally {
-      setSending(false);
+      if (!isStale()) {
+        setSending(false);
+      }
     }
   };
 

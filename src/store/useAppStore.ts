@@ -688,9 +688,54 @@ export const useAppStore = create<AppState>((set, get) => ({
   setFocusedNode: (nodeId) => set({ focusedNodeId: nodeId }),
 
   refreshBrokerSnapshot: async () => {
+    const originWs = get().workspace;
+    const originWorkspaceId = originWs?.id ?? null;
+    const originFloorId = originWs?.activeFloorId ?? null;
     try {
       const snapshot = await getBrokerSnapshot();
-      set({ brokerSnapshot: snapshot });
+      const latestWs = get().workspace;
+      if (
+        (latestWs?.id ?? null) !== originWorkspaceId ||
+        (latestWs?.activeFloorId ?? null) !== originFloorId
+      ) {
+        return;
+      }
+
+      const pendingByCable = new Map<string, number>();
+      if (originFloorId) {
+        for (const msg of snapshot.messages) {
+          if (
+            msg.floorId === originFloorId &&
+            (msg.ackStatus === 'awaitingApproval' ||
+              msg.ackStatus === 'queued' ||
+              msg.ackStatus === 'delivered')
+          ) {
+            pendingByCable.set(
+              msg.cableId,
+              (pendingByCable.get(msg.cableId) ?? 0) + 1,
+            );
+          }
+        }
+      }
+
+      set((state) => {
+        const nextTraffic: Record<string, EdgeTraffic> = {};
+        const edgeIds = new Set([
+          ...Object.keys(state.edgeTraffic),
+          ...pendingByCable.keys(),
+        ]);
+        for (const edgeId of edgeIds) {
+          const queued = pendingByCable.get(edgeId) ?? 0;
+          const pulsing = state.edgeTraffic[edgeId]?.pulsing ?? false;
+          if (queued > 0 || pulsing) {
+            nextTraffic[edgeId] = { queued, pulsing };
+          }
+        }
+        return {
+          brokerSnapshot: snapshot,
+          edgeTraffic: nextTraffic,
+        };
+      });
     } catch {
       // Broker IPC may be unavailable in standalone browser dev/tests.
     }
