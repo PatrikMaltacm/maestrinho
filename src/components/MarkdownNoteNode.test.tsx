@@ -148,4 +148,118 @@ describe('MarkdownNoteNode', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
     expect(screen.getByText('Editado pela UI')).toBeInTheDocument();
   });
+
+  it('chama unlisten se desmontar enquanto listenNoteUpdated esta pendente', async () => {
+    const unlistenSpy = vi.fn();
+    const pending: {
+      resolve: ((fn: () => void) => void) | null;
+    } = { resolve: null };
+
+    mockedRead.mockResolvedValueOnce({
+      contentRef: '.maestrinho/notes/plano.md',
+      absolutePath: 'D:\\Repo\\.maestrinho\\notes\\plano.md',
+      content: '# A',
+      hash: 'ha',
+    });
+    mockedListen.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          pending.resolve = resolve;
+        }),
+    );
+
+    const { unmount } = render(
+      <MarkdownNoteNode
+        projectRoot={'D:\\Repo'}
+        floor={floor}
+        node={noteNode}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    unmount();
+    await act(async () => {
+      pending.resolve?.(unlistenSpy);
+      await Promise.resolve();
+    });
+
+    expect(unlistenSpy).toHaveBeenCalledTimes(1);
+    expect(mockedWatch).not.toHaveBeenCalled();
+  });
+
+  it('faz flush no unmount e impede writeNote antigo de limpar dirty de edicao mais nova', async () => {
+    vi.useFakeTimers();
+    const firstWrite: {
+      resolve: ((doc: notesClient.NoteDocument) => void) | null;
+    } = { resolve: null };
+
+    mockedRead.mockResolvedValueOnce({
+      contentRef: '.maestrinho/notes/plano.md',
+      absolutePath: 'D:\\Repo\\.maestrinho\\notes\\plano.md',
+      content: '# v0',
+      hash: 'h0',
+    });
+    mockedListen.mockResolvedValueOnce(() => undefined);
+    mockedWrite
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            firstWrite.resolve = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        contentRef: '.maestrinho/notes/plano.md',
+        absolutePath: 'D:\\Repo\\.maestrinho\\notes\\plano.md',
+        content: '# v2',
+        hash: 'h2',
+      });
+
+    const { unmount } = render(
+      <MarkdownNoteNode
+        projectRoot={'D:\\Repo'}
+        floor={floor}
+        node={noteNode}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const editor = screen.getByLabelText('Editor da nota Plano');
+    fireEvent.change(editor, { target: { value: '# v1' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(NOTE_SAVE_DEBOUNCE_MS);
+    });
+    expect(mockedWrite).toHaveBeenCalledTimes(1);
+
+    // Usuário digita v2 enquanto write de v1 ainda está pendente.
+    fireEvent.change(editor, { target: { value: '# v2' } });
+    await act(async () => {
+      firstWrite.resolve?.({
+        contentRef: '.maestrinho/notes/plano.md',
+        absolutePath: 'D:\\Repo\\.maestrinho\\notes\\plano.md',
+        content: '# v1',
+        hash: 'h1',
+      });
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('note-status-note-1')).toHaveTextContent(
+      'Não salvo',
+    );
+
+    // Desmontar com timer de v2 pendente deve fazer flush imediato de v2.
+    unmount();
+    expect(mockedWrite).toHaveBeenCalledTimes(2);
+    expect(mockedWrite).toHaveBeenLastCalledWith(
+      'D:\\Repo',
+      '.maestrinho/notes/plano.md',
+      '# v2',
+    );
+  });
 });

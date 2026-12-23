@@ -52,6 +52,8 @@ export function MarkdownNoteNode({
   const dirtyRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedHashRef = useRef<string | null>(null);
+  const latestContentRef = useRef('');
+  const editVersionRef = useRef(0);
 
   const clearSaveTimer = () => {
     if (saveTimerRef.current !== null) {
@@ -74,6 +76,7 @@ export function MarkdownNoteNode({
         if (cancelled) {
           return;
         }
+        latestContentRef.current = doc.content;
         setContent(doc.content);
         lastSavedHashRef.current = doc.hash;
         dirtyRef.current = false;
@@ -81,18 +84,8 @@ export function MarkdownNoteNode({
         setError(null);
         setLoading(false);
 
-        await watchNote({
-          watchId: node.id,
-          floorId: floor.id,
-          floorRoot,
-          contentRef: doc.contentRef,
-        });
-        if (cancelled) {
-          void unwatchNote(node.id).catch(() => undefined);
-          return;
-        }
-
-        unlisten = await listenNoteUpdated((event) => {
+        // Register listener BEFORE starting watchNote so no early event is missed or leaked.
+        const fn = await listenNoteUpdated((event) => {
           if (event.watchId !== node.id) {
             return;
           }
@@ -105,10 +98,28 @@ export function MarkdownNoteNode({
             return;
           }
           lastSavedHashRef.current = event.hash;
+          latestContentRef.current = event.content;
+          editVersionRef.current += 1;
           setContent(event.content);
           setExternalConflict(null);
           setSaveState('saved');
         });
+        if (cancelled) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+
+        await watchNote({
+          watchId: node.id,
+          floorId: floor.id,
+          floorRoot,
+          contentRef: doc.contentRef,
+        });
+        if (cancelled) {
+          void unwatchNote(node.id).catch(() => undefined);
+          return;
+        }
       } catch (err) {
         if (!cancelled) {
           setLoading(false);
@@ -122,7 +133,13 @@ export function MarkdownNoteNode({
 
     return () => {
       cancelled = true;
+      const hadPendingSave = dirtyRef.current && saveTimerRef.current !== null;
       clearSaveTimer();
+      if (hadPendingSave) {
+        void writeNote(floorRoot, contentRef, latestContentRef.current).catch(
+          () => undefined,
+        );
+      }
       unlisten?.();
       void unwatchNote(node.id).catch(() => undefined);
     };
@@ -132,21 +149,29 @@ export function MarkdownNoteNode({
     if (!contentRef) {
       return;
     }
+    const version = editVersionRef.current;
     setSaveState('saving');
     setError(null);
     try {
       const saved = await writeNote(floorRoot, contentRef, nextContent);
       lastSavedHashRef.current = saved.hash;
-      dirtyRef.current = false;
-      setSaveState('saved');
-      setExternalConflict(null);
+      // Only clear dirty/saved state if no newer edit happened while writeNote was in flight.
+      if (version === editVersionRef.current) {
+        dirtyRef.current = false;
+        setSaveState('saved');
+        setExternalConflict(null);
+      }
     } catch (err) {
-      setSaveState('error');
-      setError(formatNoteError(err));
+      if (version === editVersionRef.current) {
+        setSaveState('error');
+        setError(formatNoteError(err));
+      }
     }
   };
 
   const handleChange = (nextContent: string) => {
+    latestContentRef.current = nextContent;
+    editVersionRef.current += 1;
     setContent(nextContent);
     dirtyRef.current = true;
     setSaveState('dirty');
@@ -238,6 +263,8 @@ export function MarkdownNoteNode({
               onClick={() => {
                 clearSaveTimer();
                 dirtyRef.current = false;
+                editVersionRef.current += 1;
+                latestContentRef.current = externalConflict.content;
                 lastSavedHashRef.current = externalConflict.hash;
                 setContent(externalConflict.content);
                 setExternalConflict(null);

@@ -36,15 +36,28 @@ export function ActiveFloorStage({
   const toggleLiftNode = useAppStore((state) => state.toggleLiftNode);
 
   const handleCreateNote = (suggested: CanvasNode) => {
+    const originProjectRoot = projectRoot;
+    const originFloorId = floor.id;
     const floorRoot = resolveFloorCwd(projectRoot, floor.workdir);
     void createNote(floorRoot, suggested.title)
       .then((doc) => {
+        const ws = useAppStore.getState().workspace;
+        if (
+          ws?.projectRoot !== originProjectRoot ||
+          ws.activeFloorId !== originFloorId
+        ) {
+          return;
+        }
         addCanvasNode({
           ...suggested,
           contentRef: doc.contentRef,
         });
       })
       .catch((err: unknown) => {
+        const ws = useAppStore.getState().workspace;
+        if (ws?.projectRoot !== originProjectRoot) {
+          return;
+        }
         useAppStore.setState({
           error: isNoteError(err) ? err.message : formatErrorMessage(err),
         });
