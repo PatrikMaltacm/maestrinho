@@ -1,1 +1,15 @@
 @import "tailwindcss";
+
+@keyframes cable-dash-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.cable-flow-active {
+  stroke-dasharray: 8 4;
+  animation: cable-dash-flow 0.65s linear infinite;
+}

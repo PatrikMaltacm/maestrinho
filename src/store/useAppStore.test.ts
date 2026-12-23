@@ -293,4 +293,60 @@ describe('useAppStore', () => {
     expect(useAppStore.getState().dockedNodeId).toBeNull();
     expect(useAppStore.getState().workspace?.floors[0]?.nodes).toHaveLength(0);
   });
+
+  it('gerencia cabos direcionais, gate manual, trafego e limpeza ao remover no', () => {
+    const ws = makeWorkspace();
+    ws.floors[0]?.nodes.push(
+      {
+        id: 'qa',
+        title: 'QA',
+        kind: 'agent',
+        x: 0,
+        y: 0,
+        width: 300,
+        height: 200,
+        provider: null,
+        contentRef: null,
+        metadata: {},
+      },
+      {
+        id: 'dev',
+        title: 'Dev',
+        kind: 'agent',
+        x: 400,
+        y: 0,
+        width: 300,
+        height: 200,
+        provider: null,
+        contentRef: null,
+        metadata: {},
+      },
+    );
+    useAppStore.setState({
+      workspace: ws,
+      selectedEdgeId: null,
+      edgeTraffic: {},
+    });
+
+    expect(useAppStore.getState().addCableEdge('qa', 'qa').ok).toBe(false);
+    const created = useAppStore.getState().addCableEdge('qa', 'dev');
+    expect(created.ok).toBe(true);
+    const edgeId = created.edge?.id ?? '';
+    expect(useAppStore.getState().addCableEdge('qa', 'dev').ok).toBe(false);
+
+    useAppStore.getState().toggleCableDirection(edgeId);
+    useAppStore.getState().toggleCableManualGate(edgeId);
+    const updatedEdge = useAppStore.getState().workspace?.floors[0]?.edges[0];
+    expect(updatedEdge?.bidirectional).toBe(true);
+    expect(updatedEdge?.manualGate).toBe(true);
+
+    useAppStore.getState().setEdgeTraffic(edgeId, { queued: 2, pulsing: true });
+    expect(useAppStore.getState().edgeTraffic[edgeId]?.queued).toBe(2);
+
+    // Removing connected node removes edge, clears selectedEdgeId and edgeTraffic.
+    useAppStore.getState().removeCanvasNode('dev');
+    expect(useAppStore.getState().workspace?.floors[0]?.edges).toHaveLength(0);
+    expect(useAppStore.getState().selectedEdgeId).toBeNull();
+    expect(useAppStore.getState().edgeTraffic[edgeId]).toBeUndefined();
+  });
 });

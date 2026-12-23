@@ -25,6 +25,12 @@ interface CanvasNodeCardProps {
   onToggleLift: (nodeId: string) => void;
   onToggleDock: (nodeId: string) => void;
   onRemove: (nodeId: string) => void;
+  onStartCableDrag?: (
+    nodeId: string,
+    side: 'left' | 'right',
+    clientX: number,
+    clientY: number,
+  ) => void;
 }
 
 const KIND_STYLE: Record<CanvasNode['kind'], string> = {
@@ -64,6 +70,7 @@ export function CanvasNodeCard({
   onToggleLift,
   onToggleDock,
   onRemove,
+  onStartCableDrag,
 }: CanvasNodeCardProps) {
   const dragState = useRef<{
     pointerId: number;
@@ -87,7 +94,7 @@ export function CanvasNodeCard({
   const effectiveVisible = isVisible || isLifted || isDocked;
 
   const containerClass = isCanvas
-    ? 'absolute top-0 left-0 flex flex-col overflow-hidden rounded-xl border border-zinc-700/80 bg-zinc-900/95 shadow-xl shadow-black/40'
+    ? 'absolute top-0 left-0 flex flex-col rounded-xl border border-zinc-700/80 bg-zinc-900/95 shadow-xl shadow-black/40'
     : 'flex h-full w-full flex-col overflow-hidden rounded-xl border border-emerald-500/40 bg-zinc-900 shadow-2xl';
 
   const containerStyle = isCanvas
@@ -107,8 +114,8 @@ export function CanvasNodeCard({
       className={containerClass}
       onPointerDown={(event) => event.stopPropagation()}
     >
-      <header
-        data-testid={`canvas-node-header-${node.id}`}
+        <header
+          data-testid={`canvas-node-header-${node.id}`}
         onDoubleClick={() => onToggleLift(node.id)}
         onPointerDown={(event) => {
           if (!isCanvas || event.button !== 0) {
@@ -147,7 +154,7 @@ export function CanvasNodeCard({
           dragState.current = null;
         }}
         className={`flex h-9 shrink-0 select-none items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950/70 px-2.5 ${
-          isCanvas ? 'cursor-grab active:cursor-grabbing' : ''
+          isCanvas ? 'rounded-t-xl cursor-grab active:cursor-grabbing' : ''
         }`}
       >
         <div className="flex min-w-0 items-center gap-2">
@@ -192,7 +199,7 @@ export function CanvasNodeCard({
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-hidden">
+      <div className="min-h-0 flex-1 overflow-hidden rounded-b-xl">
         {effectiveVisible ? (
           renderContent ? (
             (renderContent(node, {
@@ -210,6 +217,43 @@ export function CanvasNodeCard({
           </div>
         )}
       </div>
+
+      {isCanvas && onStartCableDrag && (
+        <>
+          <button
+            type="button"
+            data-testid={`node-port-${node.id}-left`}
+            data-port-node-id={node.id}
+            data-port-side="left"
+            aria-label={`Conectar porta esquerda de ${node.title}`}
+            title="Arraste para conectar"
+            onPointerDown={(event) => {
+              if (event.button !== 0) {
+                return;
+              }
+              event.stopPropagation();
+              onStartCableDrag(node.id, 'left', event.clientX, event.clientY);
+            }}
+            className="absolute top-1/2 -left-2 z-20 h-4 w-4 -translate-y-1/2 cursor-crosshair rounded-full border-2 border-zinc-500 bg-zinc-950 transition hover:scale-110 hover:border-emerald-400"
+          />
+          <button
+            type="button"
+            data-testid={`node-port-${node.id}-right`}
+            data-port-node-id={node.id}
+            data-port-side="right"
+            aria-label={`Conectar porta direita de ${node.title}`}
+            title="Arraste para conectar"
+            onPointerDown={(event) => {
+              if (event.button !== 0) {
+                return;
+              }
+              event.stopPropagation();
+              onStartCableDrag(node.id, 'right', event.clientX, event.clientY);
+            }}
+            className="absolute top-1/2 -right-2 z-20 h-4 w-4 -translate-y-1/2 cursor-crosshair rounded-full border-2 border-zinc-500 bg-zinc-950 transition hover:scale-110 hover:border-emerald-400"
+          />
+        </>
+      )}
 
       {isCanvas && (
         <div

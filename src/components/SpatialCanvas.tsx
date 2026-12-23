@@ -16,10 +16,12 @@ import {
   ZOOM_STEP,
   type ViewportSize,
 } from '../lib/canvasMath';
+import type { EdgeTraffic } from '../lib/cableGraph';
 import { resolveFloorCwd } from '../lib/floorHelpers';
 import type { ProviderInfo } from '../lib/providersClient';
 import type { CameraState, CanvasNode, Floor } from '../types/workspace';
 import { AgyStatusBadge } from './AgyStatusBadge';
+import { CableLayer, type CableDraft } from './CableLayer';
 import { CanvasMinimap } from './CanvasMinimap';
 import {
   CanvasNodeCard,
@@ -32,6 +34,8 @@ interface SpatialCanvasProps {
   error: string | null;
   liftedNodeId: string | null;
   dockedNodeId: string | null;
+  selectedEdgeId?: string | null;
+  edgeTraffic?: Readonly<Record<string, EdgeTraffic>>;
   providers?: readonly ProviderInfo[];
   providersLoading?: boolean;
   onRefreshProviders?: () => void;
@@ -44,6 +48,11 @@ interface SpatialCanvasProps {
   onMoveNode: (nodeId: string, x: number, y: number) => void;
   onResizeNode: (nodeId: string, width: number, height: number) => void;
   onRemoveNode: (nodeId: string) => void;
+  onAddCableEdge?: (sourceNodeId: string, targetNodeId: string) => void;
+  onRemoveCableEdge?: (edgeId: string) => void;
+  onToggleCableDirection?: (edgeId: string) => void;
+  onToggleCableManualGate?: (edgeId: string) => void;
+  onSelectEdge?: (edgeId: string | null) => void;
   onSetLiftedNode: (nodeId: string | null) => void;
   onSetDockedNode: (nodeId: string | null) => void;
   onToggleLiftNode: (nodeId: string) => void;
@@ -124,6 +133,8 @@ export function SpatialCanvas({
   error,
   liftedNodeId,
   dockedNodeId,
+  selectedEdgeId = null,
+  edgeTraffic = {},
   providers = [],
   providersLoading = false,
   onRefreshProviders,
@@ -136,6 +147,11 @@ export function SpatialCanvas({
   onMoveNode,
   onResizeNode,
   onRemoveNode,
+  onAddCableEdge,
+  onRemoveCableEdge,
+  onToggleCableDirection,
+  onToggleCableManualGate,
+  onSelectEdge,
   onSetLiftedNode,
   onSetDockedNode,
   onToggleLiftNode,
@@ -146,6 +162,7 @@ export function SpatialCanvas({
     height: 720,
   });
   const [spacePressed, setSpacePressed] = useState(false);
+  const [cableDraft, setCableDraft] = useState<CableDraft | null>(null);
 
   const panState = useRef<{
     pointerId: number;
@@ -188,6 +205,14 @@ export function SpatialCanvas({
       }
 
       if (event.key === 'Escape') {
+        if (cableDraft) {
+          setCableDraft(null);
+          return;
+        }
+        if (selectedEdgeId && onSelectEdge) {
+          onSelectEdge(null);
+          return;
+        }
         if (liftedNodeId) {
           onSetLiftedNode(null);
           return;
@@ -257,15 +282,61 @@ export function SpatialCanvas({
       window.removeEventListener('blur', handleBlur);
     };
   }, [
+    cableDraft,
     dockedNodeId,
     floor.camera,
     floor.nodes,
     liftedNodeId,
     onCameraChange,
+    onSelectEdge,
     onSetDockedNode,
     onSetLiftedNode,
+    selectedEdgeId,
     viewport,
   ]);
+
+  useEffect(() => {
+    if (!cableDraft) {
+      return;
+    }
+
+    const handleMove = (event: PointerEvent) => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) {
+        return;
+      }
+      const currentWorld = screenToWorld(
+        {
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top,
+        },
+        floor.camera,
+      );
+      setCableDraft((prev) => (prev ? { ...prev, currentWorld } : null));
+    };
+
+    const handleUp = (event: PointerEvent) => {
+      const hitEl =
+        typeof document.elementFromPoint === 'function'
+          ? document.elementFromPoint(event.clientX, event.clientY)
+          : null;
+      const targetPort = (hitEl ?? (event.target as Element | null))?.closest?.(
+        '[data-port-node-id]',
+      );
+      const targetNodeId = targetPort?.getAttribute('data-port-node-id');
+      if (targetNodeId && onAddCableEdge) {
+        onAddCableEdge(cableDraft.sourceNodeId, targetNodeId);
+      }
+      setCableDraft(null);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+  }, [cableDraft, floor.camera, onAddCableEdge]);
 
   useEffect(() => {
     const element = containerRef.current;
@@ -358,6 +429,9 @@ export function SpatialCanvas({
           const isSpacePan = spacePressed && event.button === 0;
           const isBackgroundDrag =
             event.button === 0 && event.target === event.currentTarget;
+          if (isBackgroundDrag) {
+            onSelectEdge?.(null);
+          }
           if (!isMiddleButton && !isSpacePan && !isBackgroundDrag) {
             return;
           }
@@ -410,6 +484,17 @@ export function SpatialCanvas({
           className="pointer-events-none absolute top-0 left-0"
         >
           {overlayLayer}
+          <CableLayer
+            nodes={floor.nodes}
+            edges={floor.edges}
+            selectedEdgeId={selectedEdgeId}
+            edgeTraffic={edgeTraffic}
+            draft={cableDraft}
+            onSelectEdge={(edgeId) => onSelectEdge?.(edgeId)}
+            onToggleDirection={(edgeId) => onToggleCableDirection?.(edgeId)}
+            onToggleManualGate={(edgeId) => onToggleCableManualGate?.(edgeId)}
+            onRemoveEdge={(edgeId) => onRemoveCableEdge?.(edgeId)}
+          />
           <div className="pointer-events-auto">
             {floor.nodes
               .filter((node) => node.id !== dockedNodeId && node.id !== liftedNodeId)
@@ -426,6 +511,28 @@ export function SpatialCanvas({
                   onToggleLift={onToggleLiftNode}
                   onToggleDock={handleToggleDock}
                   onRemove={onRemoveNode}
+                  onStartCableDrag={
+                    onAddCableEdge
+                      ? (nodeId, side, clientX, clientY) => {
+                          const rect =
+                            containerRef.current?.getBoundingClientRect();
+                          const currentWorld = rect
+                            ? screenToWorld(
+                                {
+                                  x: clientX - rect.left,
+                                  y: clientY - rect.top,
+                                },
+                                floor.camera,
+                              )
+                            : { x: node.x, y: node.y };
+                          setCableDraft({
+                            sourceNodeId: nodeId,
+                            side,
+                            currentWorld,
+                          });
+                        }
+                      : undefined
+                  }
                 />
               ))}
           </div>

@@ -21,6 +21,8 @@ export function ActiveFloorStage({
 }: ActiveFloorStageProps) {
   const liftedNodeId = useAppStore((state) => state.liftedNodeId);
   const dockedNodeId = useAppStore((state) => state.dockedNodeId);
+  const selectedEdgeId = useAppStore((state) => state.selectedEdgeId);
+  const edgeTraffic = useAppStore((state) => state.edgeTraffic);
   const providers = useAppStore((state) => state.providers);
   const providersLoading = useAppStore((state) => state.providersLoading);
   const refreshProviders = useAppStore((state) => state.refreshProviders);
@@ -31,6 +33,15 @@ export function ActiveFloorStage({
   const moveCanvasNode = useAppStore((state) => state.moveCanvasNode);
   const resizeCanvasNode = useAppStore((state) => state.resizeCanvasNode);
   const removeCanvasNode = useAppStore((state) => state.removeCanvasNode);
+  const addCableEdge = useAppStore((state) => state.addCableEdge);
+  const removeCableEdge = useAppStore((state) => state.removeCableEdge);
+  const toggleCableDirection = useAppStore(
+    (state) => state.toggleCableDirection,
+  );
+  const toggleCableManualGate = useAppStore(
+    (state) => state.toggleCableManualGate,
+  );
+  const setSelectedEdge = useAppStore((state) => state.setSelectedEdge);
   const setLiftedNode = useAppStore((state) => state.setLiftedNode);
   const setDockedNode = useAppStore((state) => state.setDockedNode);
   const toggleLiftNode = useAppStore((state) => state.toggleLiftNode);
@@ -71,6 +82,8 @@ export function ActiveFloorStage({
       error={error}
       liftedNodeId={liftedNodeId}
       dockedNodeId={dockedNodeId}
+      selectedEdgeId={selectedEdgeId}
+      edgeTraffic={edgeTraffic}
       providers={providers}
       providersLoading={providersLoading}
       onRefreshProviders={() => void refreshProviders()}
@@ -109,6 +122,13 @@ export function ActiveFloorStage({
       onMoveNode={moveCanvasNode}
       onResizeNode={resizeCanvasNode}
       onRemoveNode={removeCanvasNode}
+      onAddCableEdge={(sourceId, targetId) => {
+        addCableEdge(sourceId, targetId);
+      }}
+      onRemoveCableEdge={removeCableEdge}
+      onToggleCableDirection={toggleCableDirection}
+      onToggleCableManualGate={toggleCableManualGate}
+      onSelectEdge={setSelectedEdge}
       onSetLiftedNode={setLiftedNode}
       onSetDockedNode={setDockedNode}
       onToggleLiftNode={toggleLiftNode}
