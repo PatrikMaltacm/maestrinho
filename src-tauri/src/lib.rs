@@ -1,4 +1,7 @@
-/// Returns the application health status used by the initial scaffold smoke test.
+pub mod commands;
+pub mod contracts;
+pub mod persistence;
+
 #[tauri::command]
 fn health_check() -> &'static str {
     "ok"
@@ -9,7 +12,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .invoke_handler(tauri::generate_handler![health_check])
+        .invoke_handler(tauri::generate_handler![
+            health_check,
+            commands::workspace_open,
+            commands::workspace_load,
+            commands::workspace_save
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
