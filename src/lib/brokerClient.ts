@@ -48,6 +48,7 @@ export interface MessageEnvelope {
   summary: string;
   artifactPath: string;
   threadId: string;
+  parentMessageId?: string;
   hopCount: number;
   maxHops: number;
   ackStatus: AckStatus;

@@ -1,19 +1,208 @@
 use std::fmt;
 use std::io::{BufRead, Write};
 use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
 use crate::broker::protocol::{
     read_bounded_line, AckStatus, AgentNodeStatus, BrokerCommand, BrokerError, BrokerRequest,
-    MessageType, MAX_IPC_MESSAGE_BYTES,
+    MessageEnvelope, MessageType, MAX_IPC_MESSAGE_BYTES,
 };
 use crate::broker::transport::send_ipc_request;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const MCP_SERVER_NAME: &str = "maestrinho";
 pub const MAX_MCP_BODY_BYTES: usize = 512 * 1024;
+pub const DEFAULT_ASK_TIMEOUT_MS: u64 = 60_000;
+pub const DEFAULT_ASK_POLL_MS: u64 = 200;
+pub const MIN_ASK_POLL_MS: u64 = 10;
 const MAX_DERIVED_SUMMARY_CHARS: usize = 120;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskRequest {
+    pub to: String,
+    pub message_type: MessageType,
+    pub summary: String,
+    pub body: String,
+    pub timeout_ms: u64,
+    pub poll_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskError {
+    Broker(BrokerError),
+    Timeout {
+        timeout_ms: u64,
+        sent_id: String,
+        thread_id: String,
+        to: String,
+    },
+    Protocol(String),
+}
+
+impl AskError {
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Broker(err) => serde_json::to_value(err)
+                .unwrap_or_else(|_| json!({ "code": "brokerError", "message": err.to_string() })),
+            Self::Timeout {
+                timeout_ms,
+                sent_id,
+                thread_id,
+                to,
+            } => json!({
+                "code": "timeout",
+                "message": format!(
+                    "tempo esgotado ({timeout_ms} ms) aguardando resposta de @{to} (sentId={sent_id}, threadId={thread_id})"
+                ),
+                "sentId": sent_id,
+                "threadId": thread_id,
+                "to": to,
+            }),
+            Self::Protocol(msg) => json!({
+                "code": "protocol",
+                "message": msg,
+            }),
+        }
+    }
+}
+
+impl fmt::Display for AskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Broker(err) => write!(f, "{err}"),
+            Self::Timeout {
+                timeout_ms,
+                sent_id,
+                thread_id,
+                to,
+            } => write!(
+                f,
+                "tempo esgotado ({timeout_ms} ms) aguardando resposta de @{to} (sentId={sent_id}, threadId={thread_id})"
+            ),
+            Self::Protocol(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+fn is_correlated_reply(
+    candidate: &MessageEnvelope,
+    sent_id: &str,
+    sent_thread_id: &str,
+    resolved_to: &str,
+) -> bool {
+    if candidate.id == sent_id || candidate.from != resolved_to {
+        return false;
+    }
+    if matches!(
+        candidate.ack_status,
+        AckStatus::AwaitingApproval | AckStatus::Rejected | AckStatus::Done
+    ) {
+        return false;
+    }
+    candidate.parent_message_id.as_deref() == Some(sent_id)
+        || (!sent_thread_id.is_empty() && candidate.thread_id == sent_thread_id)
+}
+
+/// Sends a message to an authorized peer (by readable name or nodeId), polls the inbox for a
+/// correlated reply (`parentMessageId == sent_id` or matching `threadId`), reads the Blackboard
+/// markdown body, and sends `ack done` on the reply.
+pub fn execute_ask<C: BrokerClient>(client: &C, req: AskRequest) -> Result<Value, AskError> {
+    let sent_value = client
+        .call(BrokerCommand::Send {
+            to: req.to,
+            message_type: req.message_type,
+            summary: req.summary,
+            body: req.body,
+            thread_id: None,
+            parent_message_id: None,
+        })
+        .map_err(AskError::Broker)?;
+
+    let sent_envelope: MessageEnvelope = serde_json::from_value(sent_value)
+        .map_err(|err| AskError::Protocol(format!("resposta inesperada de 'send': {err}")))?;
+    let sent_id = sent_envelope.id.clone();
+    let sent_thread_id = sent_envelope.thread_id.clone();
+    let resolved_to = sent_envelope.to.clone();
+
+    let poll = req.poll_ms.max(MIN_ASK_POLL_MS);
+    let deadline = Instant::now() + Duration::from_millis(req.timeout_ms);
+
+    loop {
+        let inbox_value = client
+            .call(BrokerCommand::Inbox {
+                include_done: false,
+            })
+            .map_err(AskError::Broker)?;
+
+        let messages: Vec<MessageEnvelope> = inbox_value
+            .get("messages")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| serde_json::from_value::<MessageEnvelope>(item.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if let Some(matched) = messages
+            .into_iter()
+            .find(|m| is_correlated_reply(m, &sent_id, &sent_thread_id, &resolved_to))
+        {
+            let reply_id = matched.id.clone();
+            let read_value = client
+                .call(BrokerCommand::Read {
+                    message_id: reply_id.clone(),
+                })
+                .map_err(AskError::Broker)?;
+
+            let mut reply_envelope: MessageEnvelope = read_value
+                .get("envelope")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or(matched);
+            let content = read_value
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            let ack_value = client
+                .call(BrokerCommand::Ack {
+                    message_id: reply_id,
+                    status: AckStatus::Done,
+                })
+                .map_err(AskError::Broker)?;
+
+            if let Ok(updated) = serde_json::from_value::<MessageEnvelope>(ack_value) {
+                reply_envelope = updated;
+            } else {
+                reply_envelope.ack_status = AckStatus::Done;
+            }
+
+            return Ok(json!({
+                "sent": sent_envelope,
+                "reply": reply_envelope,
+                "content": content,
+            }));
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(AskError::Timeout {
+                timeout_ms: req.timeout_ms,
+                sent_id,
+                thread_id: sent_thread_id,
+                to: resolved_to,
+            });
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        thread::sleep(Duration::from_millis(poll).min(remaining));
+    }
+}
 
 pub const JSONRPC_PARSE_ERROR: i64 = -32700;
 pub const JSONRPC_INVALID_REQUEST: i64 = -32600;
@@ -117,7 +306,7 @@ pub fn mcp_tool_definitions() -> Value {
     json!([
         {
             "name": "list_peers",
-            "description": "Lista os nós autorizados para comunicação pela ACL de cabos do Floor ativo.",
+            "description": "Lista os nós autorizados para comunicação pela ACL de cabos do Floor ativo, incluindo title (nome legível), kind, status, nodeId, cableId, bidirectional e manualGate.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -126,11 +315,11 @@ pub fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "send_message",
-            "description": "Envia uma mensagem estruturada pelo Message Broker (corpo salvo no Blackboard Markdown, limite de 512 KiB).",
+            "description": "Envia uma mensagem estruturada pelo Message Broker (corpo salvo no Blackboard Markdown, limite de 512 KiB). Aceita nome legível (title) ou nodeId de um peer autorizado.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "to": { "type": "string", "description": "ID do nó destinatário autorizado." },
+                    "to": { "type": "string", "description": "Nome legível (title) ou nodeId do destinatário autorizado." },
                     "type": {
                         "type": "string",
                         "enum": ["task", "handoff", "review", "blocked", "status", "note"]
@@ -141,6 +330,27 @@ pub fn mcp_tool_definitions() -> Value {
                     "parentMessageId": { "type": "string" }
                 },
                 "required": ["to", "type"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "ask_peer",
+            "description": "Envia uma mensagem para um peer autorizado (por nome legível ou nodeId), aguarda uma resposta correlacionada (parentMessageId ou mesma threadId), lê o conteúdo Markdown e envia ack done automaticamente.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "description": "Nome legível (title) ou nodeId do destinatário autorizado." },
+                    "body": { "type": "string", "description": "Conteúdo Markdown completo da pergunta ou tarefa (máx. 512 KiB)." },
+                    "summary": { "type": "string", "description": "Resumo curto de 1 linha (opcional; derivado do corpo se omitido)." },
+                    "type": {
+                        "type": "string",
+                        "enum": ["task", "handoff", "review", "blocked", "status", "note"],
+                        "description": "Tipo da mensagem (padrão: task)."
+                    },
+                    "timeoutMs": { "type": "integer", "minimum": 0, "description": "Timeout em ms aguardando resposta (padrão: 60000)." },
+                    "pollMs": { "type": "integer", "minimum": 1, "description": "Intervalo de polling em ms (padrão: 200)." }
+                },
+                "required": ["to", "body"],
                 "additionalProperties": false
             }
         },
@@ -197,11 +407,11 @@ pub fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "handoff_task",
-            "description": "Atalho estruturado para passar uma tarefa adiante com type='handoff' no Blackboard Markdown.",
+            "description": "Atalho estruturado para passar uma tarefa adiante com type='handoff' no Blackboard Markdown. Aceita nome legível (title) ou nodeId de um peer autorizado.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "to": { "type": "string" },
+                    "to": { "type": "string", "description": "Nome legível (title) ou nodeId do destinatário autorizado." },
                     "summary": { "type": "string" },
                     "body": { "type": "string" },
                     "threadId": { "type": "string" },
@@ -373,6 +583,40 @@ impl<C: BrokerClient> McpServer<C> {
             }
         };
 
+        if tool_name == "ask_peer" {
+            let ask_req = match self.parse_ask_request(args) {
+                Ok(req) => req,
+                Err(msg) => return jsonrpc_error(response_id, JSONRPC_INVALID_PARAMS, msg),
+            };
+            return match execute_ask(&self.client, ask_req) {
+                Ok(data) => {
+                    let text =
+                        serde_json::to_string_pretty(&data).unwrap_or_else(|_| data.to_string());
+                    let mut result = json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "isError": false
+                    });
+                    if data.is_object() {
+                        if let Some(obj) = result.as_object_mut() {
+                            obj.insert("structuredContent".to_string(), data);
+                        }
+                    }
+                    jsonrpc_result(response_id, result)
+                }
+                Err(err) => {
+                    let text = serde_json::to_string(&err.to_json())
+                        .unwrap_or_else(|_| err.to_string());
+                    jsonrpc_result(
+                        response_id,
+                        json!({
+                            "content": [{ "type": "text", "text": text }],
+                            "isError": true
+                        }),
+                    )
+                }
+            };
+        }
+
         let command = match self.parse_tool_command(tool_name, args) {
             Ok(cmd) => cmd,
             Err(msg) => {
@@ -405,6 +649,31 @@ impl<C: BrokerClient> McpServer<C> {
                 )
             }
         }
+    }
+
+    fn parse_ask_request(&self, args: &Map<String, Value>) -> Result<AskRequest, String> {
+        let to = require_non_empty_string(args, "to")?;
+        let body = require_string(args, "body")?;
+        validate_body_size(&body)?;
+        let message_type = match optional_non_empty_string(args, "type")? {
+            Some(raw) => parse_message_type(&raw)?,
+            None => MessageType::Task,
+        };
+        let summary = match optional_string(args, "summary")? {
+            Some(s) if !s.trim().is_empty() => s,
+            Some(_) => return Err("campo 'summary' não pode ser vazio".to_string()),
+            None => derive_summary(&body, message_type, self.client.node_id()),
+        };
+        let timeout_ms = optional_u64(args, "timeoutMs")?.unwrap_or(DEFAULT_ASK_TIMEOUT_MS);
+        let poll_ms = optional_u64(args, "pollMs")?.unwrap_or(DEFAULT_ASK_POLL_MS);
+        Ok(AskRequest {
+            to,
+            message_type,
+            summary,
+            body,
+            timeout_ms,
+            poll_ms,
+        })
     }
 
     fn parse_tool_command(
@@ -552,6 +821,17 @@ fn optional_bool(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, S
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
         Some(_) => Err(format!("campo '{key}' deve ser booleano")),
+    }
+}
+
+fn optional_u64(args: &Map<String, Value>, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("campo '{key}' deve ser inteiro >= 0")),
+        Some(_) => Err(format!("campo '{key}' deve ser inteiro >= 0")),
     }
 }
 
@@ -730,7 +1010,7 @@ mod tests {
             .expect("ping");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list exposes all 7 tools
+        // tools/list exposes all 8 tools
         let list = server
             .handle_value(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }))
             .expect("tools/list");
@@ -745,6 +1025,7 @@ mod tests {
             vec![
                 "list_peers",
                 "send_message",
+                "ask_peer",
                 "read_inbox",
                 "read_message",
                 "ack_message",
@@ -949,6 +1230,333 @@ mod tests {
             }))
             .expect("status");
         assert_eq!(status["result"]["structuredContent"]["status"], "idle");
+
+        pipe_server.stop();
+    }
+
+    #[test]
+    fn ask_peer_mock_correlates_by_parent_message_id_reads_and_acks_done() {
+        struct ScriptedAskClient {
+            calls: Mutex<Vec<BrokerCommand>>,
+            inbox_polls: Mutex<usize>,
+        }
+
+        impl BrokerClient for ScriptedAskClient {
+            fn node_id(&self) -> &str {
+                "qa"
+            }
+
+            fn call(&self, command: BrokerCommand) -> Result<Value, BrokerError> {
+                self.calls.lock().unwrap().push(command.clone());
+                match command {
+                    BrokerCommand::Send { to, .. } => {
+                        assert_eq!(to, "Dev Café");
+                        Ok(json!({
+                            "id": "msg-q1",
+                            "floorId": "floor-ground",
+                            "from": "qa",
+                            "to": "node-dev",
+                            "cableId": "edge-1",
+                            "type": "task",
+                            "summary": "pergunta",
+                            "artifactPath": ".maestrinho/messages/msg-q1.md",
+                            "threadId": "thr-q1",
+                            "hopCount": 0,
+                            "maxHops": 8,
+                            "ackStatus": "queued",
+                            "createdAt": "2026-01-01T00:00:00Z",
+                            "updatedAt": "2026-01-01T00:00:00Z"
+                        }))
+                    }
+                    BrokerCommand::Inbox { .. } => {
+                        let mut polls = self.inbox_polls.lock().unwrap();
+                        *polls += 1;
+                        if *polls == 1 {
+                            Ok(json!({ "messages": [] }))
+                        } else {
+                            // Unrelated message + correlated reply via parentMessageId (even with different threadId).
+                            Ok(json!({
+                                "messages": [
+                                    {
+                                        "id": "msg-other",
+                                        "floorId": "floor-ground",
+                                        "from": "node-dev",
+                                        "to": "qa",
+                                        "cableId": "edge-1",
+                                        "type": "note",
+                                        "summary": "ruido",
+                                        "artifactPath": ".maestrinho/messages/msg-other.md",
+                                        "threadId": "thr-other",
+                                        "hopCount": 0,
+                                        "maxHops": 8,
+                                        "ackStatus": "queued",
+                                        "createdAt": "2026-01-01T00:00:01Z",
+                                        "updatedAt": "2026-01-01T00:00:01Z"
+                                    },
+                                    {
+                                        "id": "msg-a1",
+                                        "floorId": "floor-ground",
+                                        "from": "node-dev",
+                                        "to": "qa",
+                                        "cableId": "edge-1",
+                                        "type": "review",
+                                        "summary": "resposta certa",
+                                        "artifactPath": ".maestrinho/messages/msg-a1.md",
+                                        "threadId": "thr-custom",
+                                        "parentMessageId": "msg-q1",
+                                        "hopCount": 1,
+                                        "maxHops": 8,
+                                        "ackStatus": "queued",
+                                        "createdAt": "2026-01-01T00:00:02Z",
+                                        "updatedAt": "2026-01-01T00:00:02Z"
+                                    }
+                                ]
+                            }))
+                        }
+                    }
+                    BrokerCommand::Read { message_id } => {
+                        assert_eq!(message_id, "msg-a1");
+                        Ok(json!({
+                            "envelope": {
+                                "id": "msg-a1",
+                                "floorId": "floor-ground",
+                                "from": "node-dev",
+                                "to": "qa",
+                                "cableId": "edge-1",
+                                "type": "review",
+                                "summary": "resposta certa",
+                                "artifactPath": ".maestrinho/messages/msg-a1.md",
+                                "threadId": "thr-custom",
+                                "parentMessageId": "msg-q1",
+                                "hopCount": 1,
+                                "maxHops": 8,
+                                "ackStatus": "queued",
+                                "createdAt": "2026-01-01T00:00:02Z",
+                                "updatedAt": "2026-01-01T00:00:02Z"
+                            },
+                            "content": "Tudo pronto!"
+                        }))
+                    }
+                    BrokerCommand::Ack { message_id, status } => {
+                        assert_eq!(message_id, "msg-a1");
+                        assert_eq!(status, AckStatus::Done);
+                        Ok(json!({
+                            "id": "msg-a1",
+                            "floorId": "floor-ground",
+                            "from": "node-dev",
+                            "to": "qa",
+                            "cableId": "edge-1",
+                            "type": "review",
+                            "summary": "resposta certa",
+                            "artifactPath": ".maestrinho/messages/msg-a1.md",
+                            "threadId": "thr-custom",
+                            "parentMessageId": "msg-q1",
+                            "hopCount": 1,
+                            "maxHops": 8,
+                            "ackStatus": "done",
+                            "createdAt": "2026-01-01T00:00:02Z",
+                            "updatedAt": "2026-01-01T00:00:03Z"
+                        }))
+                    }
+                    other => panic!("unexpected command: {other:?}"),
+                }
+            }
+        }
+
+        let server = McpServer::new(ScriptedAskClient {
+            calls: Mutex::new(Vec::new()),
+            inbox_polls: Mutex::new(0),
+        });
+        let resp = server
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 77,
+                "method": "tools/call",
+                "params": {
+                    "name": "ask_peer",
+                    "arguments": {
+                        "to": "Dev Café",
+                        "body": "Pode revisar?",
+                        "timeoutMs": 500,
+                        "pollMs": 10
+                    }
+                }
+            }))
+            .expect("ask_peer response");
+        assert_eq!(resp["result"]["isError"], false);
+        assert_eq!(resp["result"]["structuredContent"]["sent"]["id"], "msg-q1");
+        assert_eq!(resp["result"]["structuredContent"]["reply"]["id"], "msg-a1");
+        assert_eq!(
+            resp["result"]["structuredContent"]["reply"]["ackStatus"],
+            "done"
+        );
+        assert_eq!(
+            resp["result"]["structuredContent"]["content"],
+            "Tudo pronto!"
+        );
+    }
+
+    #[test]
+    fn ask_peer_e2e_over_named_pipe_supports_names_ambiguity_and_timeout() {
+        let dir = TempDirGuard::new("ask-e2e");
+        let project_root = dir.0.to_string_lossy().into_owned();
+        let broker = Arc::new(MessageBroker::default());
+        broker
+            .sync_topology(FloorTopology {
+                project_root: project_root.clone(),
+                floor_id: "floor-ground".to_string(),
+                floor_root: project_root,
+                nodes: vec![
+                    make_node("n-qa", "QA"),
+                    make_node("n-dev", "Dev Café"),
+                    make_node("n-dup-1", "Helper"),
+                    make_node("n-dup-2", "helper"),
+                ],
+                edges: vec![
+                    CableEdge {
+                        id: "e-dev".to_string(),
+                        source_node_id: "n-qa".to_string(),
+                        target_node_id: "n-dev".to_string(),
+                        kind: CableKind::Data,
+                        label: None,
+                        enabled: true,
+                        bidirectional: true,
+                        manual_gate: false,
+                    },
+                    CableEdge {
+                        id: "e-h1".to_string(),
+                        source_node_id: "n-qa".to_string(),
+                        target_node_id: "n-dup-1".to_string(),
+                        kind: CableKind::Data,
+                        label: None,
+                        enabled: true,
+                        bidirectional: true,
+                        manual_gate: false,
+                    },
+                    CableEdge {
+                        id: "e-h2".to_string(),
+                        source_node_id: "n-qa".to_string(),
+                        target_node_id: "n-dup-2".to_string(),
+                        kind: CableKind::Data,
+                        label: None,
+                        enabled: true,
+                        bidirectional: true,
+                        manual_gate: false,
+                    },
+                ],
+            })
+            .expect("sync");
+
+        let qa_token = broker.issue_node_token("n-qa", "floor-ground").expect("qa");
+        let dev_token = broker.issue_node_token("n-dev", "floor-ground").expect("dev");
+        let mut pipe_server = BrokerServer::start(Arc::clone(&broker)).expect("start pipe");
+        let ipc_addr = pipe_server.ipc_addr().to_string();
+
+        let qa_mcp = McpServer::new(IpcBrokerClient::new(
+            "n-qa".to_string(),
+            ipc_addr.clone(),
+            qa_token,
+        ));
+
+        // 1. Ambiguous recipient surfaces isError: true with both nodeIds.
+        let ambig = qa_mcp
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "ask_peer",
+                    "arguments": { "to": "HELPER", "body": "oi", "timeoutMs": 100, "pollMs": 10 }
+                }
+            }))
+            .expect("ambig");
+        assert_eq!(ambig["result"]["isError"], true);
+        let ambig_text = ambig["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(ambig_text.contains("n-dup-1"), "got: {ambig_text}");
+        assert!(ambig_text.contains("n-dup-2"), "got: {ambig_text}");
+
+        // 2. Timeout surfaces isError: true with sentId and threadId.
+        let timed_out = qa_mcp
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "ask_peer",
+                    "arguments": { "to": "dev café", "body": "sem resposta", "timeoutMs": 60, "pollMs": 15 }
+                }
+            }))
+            .expect("timeout");
+        assert_eq!(timed_out["result"]["isError"], true);
+        let timeout_json: Value =
+            serde_json::from_str(timed_out["result"]["content"][0]["text"].as_str().unwrap())
+                .expect("timeout json");
+        assert_eq!(timeout_json["code"], "timeout");
+        assert!(timeout_json["sentId"].as_str().is_some());
+        assert!(timeout_json["threadId"].as_str().is_some());
+
+        // 3. Roundtrip: responder replies with parent_message_id using readable name "qa".
+        let responder_addr = ipc_addr.clone();
+        let responder = std::thread::spawn(move || {
+            let dev = IpcBrokerClient::new("n-dev".to_string(), responder_addr, dev_token);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if let Ok(inbox) = dev.call(BrokerCommand::Inbox { include_done: false }) {
+                    if let Some(msg) = inbox["messages"]
+                        .as_array()
+                        .and_then(|arr| arr.iter().find(|m| m["summary"] == "Pergunta E2E"))
+                    {
+                        let parent_id = msg["id"].as_str().unwrap().to_string();
+                        dev.call(BrokerCommand::Send {
+                            to: "qa".to_string(),
+                            message_type: MessageType::Review,
+                            summary: "Resposta E2E".to_string(),
+                            body: "Aprovado com sucesso 🚀".to_string(),
+                            thread_id: None,
+                            parent_message_id: Some(parent_id),
+                        })
+                        .expect("reply");
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!("responder never received question");
+        });
+
+        let ok = qa_mcp
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "ask_peer",
+                    "arguments": {
+                        "to": "dev café",
+                        "summary": "Pergunta E2E",
+                        "body": "Revisar PR #47",
+                        "timeoutMs": 3000,
+                        "pollMs": 20
+                    }
+                }
+            }))
+            .expect("ok");
+        responder.join().expect("responder join");
+
+        assert_eq!(ok["result"]["isError"], false, "unexpected error: {ok}");
+        assert_eq!(ok["result"]["structuredContent"]["sent"]["to"], "n-dev");
+        assert_eq!(
+            ok["result"]["structuredContent"]["reply"]["from"],
+            "n-dev"
+        );
+        assert_eq!(
+            ok["result"]["structuredContent"]["reply"]["ackStatus"],
+            "done"
+        );
+        assert!(ok["result"]["structuredContent"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Aprovado com sucesso 🚀"));
 
         pipe_server.stop();
     }

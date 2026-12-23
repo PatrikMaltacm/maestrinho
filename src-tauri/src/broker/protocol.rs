@@ -81,6 +81,8 @@ pub struct MessageEnvelope {
     pub summary: String,
     pub artifact_path: String,
     pub thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_message_id: Option<String>,
     pub hop_count: u32,
     pub max_hops: u32,
     pub ack_status: AckStatus,
