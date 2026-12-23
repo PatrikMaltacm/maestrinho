@@ -25,6 +25,7 @@ use crate::floors::FloorResourceCleanup;
 static MESSAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub const ENV_NODE_ID: &str = "MAESTRINHO_NODE_ID";
+pub const ENV_NODE_NAME: &str = "MAESTRINHO_NODE_NAME";
 pub const ENV_IPC_ADDR: &str = "MAESTRINHO_IPC_ADDR";
 pub const ENV_TOKEN: &str = "MAESTRINHO_TOKEN";
 
@@ -111,7 +112,15 @@ fn find_authorized_cable<'a>(
     })
 }
 
-fn authorized_peers(edges: &[CableEdge], from: &str) -> Vec<serde_json::Value> {
+fn sanitize_env_value(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| c != '\0' && c != '\r' && c != '\n')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn authorized_peer_cables<'a>(edges: &'a [CableEdge], from: &str) -> Vec<(&'a str, &'a CableEdge)> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for edge in edges {
@@ -126,17 +135,138 @@ fn authorized_peers(edges: &[CableEdge], from: &str) -> Vec<serde_json::Value> {
             None
         };
         if let Some(peer_id) = peer {
-            if seen.insert(peer_id.to_string()) {
-                out.push(serde_json::json!({
-                    "nodeId": peer_id,
-                    "cableId": edge.id,
-                    "bidirectional": edge.bidirectional,
-                    "manualGate": edge.manual_gate,
-                }));
+            if seen.insert(peer_id) {
+                out.push((peer_id, edge));
             }
         }
     }
     out
+}
+
+fn authorized_peers(
+    topology: &FloorTopology,
+    node_statuses: &BTreeMap<String, AgentNodeStatus>,
+    from: &str,
+) -> Vec<serde_json::Value> {
+    authorized_peer_cables(&topology.edges, from)
+        .into_iter()
+        .map(|(peer_id, edge)| {
+            let node = topology.nodes.iter().find(|n| n.id == peer_id);
+            let title = node
+                .map(|n| n.title.as_str())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(peer_id);
+            let kind = node
+                .and_then(|n| serde_json::to_value(n.kind).ok())
+                .unwrap_or(serde_json::Value::Null);
+            let status = node_statuses
+                .get(peer_id)
+                .copied()
+                .and_then(|s| serde_json::to_value(s).ok())
+                .unwrap_or(serde_json::Value::Null);
+
+            serde_json::json!({
+                "nodeId": peer_id,
+                "title": title,
+                "kind": kind,
+                "status": status,
+                "cableId": edge.id,
+                "bidirectional": edge.bidirectional,
+                "manualGate": edge.manual_gate,
+            })
+        })
+        .collect()
+}
+
+fn format_ambiguous_recipient_error(query: &str, matches: &[(&str, &CableEdge)]) -> BrokerError {
+    let mut ids: Vec<&str> = matches.iter().map(|(id, _)| *id).collect();
+    ids.sort_unstable();
+    BrokerError::InvalidPayload(format!(
+        "destinatário ambíguo '{query}': múltiplos peers autorizados possuem esse nome ({})",
+        ids.join(", ")
+    ))
+}
+
+fn resolve_authorized_recipient<'a>(
+    topology: &'a FloorTopology,
+    from: &str,
+    raw_to: &str,
+) -> Result<(String, &'a CableEdge), BrokerError> {
+    let query = raw_to.trim();
+    if query.is_empty() || query.contains('\0') {
+        return Err(BrokerError::InvalidPayload(
+            "destinatário 'to' vazio ou inválido".to_string(),
+        ));
+    }
+
+    // 1. Exact nodeId match among authorized cables takes highest priority.
+    if let Some(cable) = find_authorized_cable(&topology.edges, from, query) {
+        return Ok((query.to_string(), cable));
+    }
+
+    let peers = authorized_peer_cables(&topology.edges, from);
+
+    // 2. Exact title match (after trim) among authorized peers.
+    let exact_title_matches: Vec<(&str, &CableEdge)> = peers
+        .iter()
+        .copied()
+        .filter(|(peer_id, _)| {
+            topology
+                .nodes
+                .iter()
+                .find(|n| n.id == *peer_id)
+                .is_some_and(|n| n.title.trim() == query)
+        })
+        .collect();
+    match exact_title_matches.as_slice() {
+        [(peer_id, cable)] => return Ok(((*peer_id).to_string(), *cable)),
+        [] => {}
+        multiple => return Err(format_ambiguous_recipient_error(query, multiple)),
+    }
+
+    // 3. Case-insensitive title match (Unicode-aware) among authorized peers.
+    let query_lower = query.to_lowercase();
+    let ci_title_matches: Vec<(&str, &CableEdge)> = peers
+        .iter()
+        .copied()
+        .filter(|(peer_id, _)| {
+            topology
+                .nodes
+                .iter()
+                .find(|n| n.id == *peer_id)
+                .is_some_and(|n| n.title.trim().to_lowercase() == query_lower)
+        })
+        .collect();
+    match ci_title_matches.as_slice() {
+        [(peer_id, cable)] => return Ok(((*peer_id).to_string(), *cable)),
+        [] => {}
+        multiple => return Err(format_ambiguous_recipient_error(query, multiple)),
+    }
+
+    // 4. Not authorized: report clearly if matching node(s) exist without an enabled cable.
+    let mut unmatched_ids: Vec<&str> = topology
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.id == query
+                || n.title.trim() == query
+                || n.title.trim().to_lowercase() == query_lower
+        })
+        .map(|n| n.id.as_str())
+        .collect();
+    unmatched_ids.sort_unstable();
+    unmatched_ids.dedup();
+
+    if unmatched_ids.is_empty() {
+        Err(BrokerError::AclDenied(format!(
+            "nenhum cabo habilitado autoriza '{from}' -> '{query}'"
+        )))
+    } else {
+        Err(BrokerError::AclDenied(format!(
+            "nenhum cabo habilitado autoriza '{from}' -> '{query}' (nó(s) sem cabo: {})",
+            unmatched_ids.join(", ")
+        )))
+    }
 }
 
 pub struct MessageBroker {
@@ -267,19 +397,35 @@ impl MessageBroker {
         floor_id: &str,
     ) -> Result<BTreeMap<String, String>, BrokerError> {
         let token = self.issue_node_token(node_id, floor_id)?;
-        let ipc_addr = self
-            .inner
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .ipc_addr
-            .clone()
-            .unwrap_or_default();
+        let (ipc_addr, node_name) = {
+            let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let ipc_addr = guard.ipc_addr.clone().unwrap_or_default();
+            let raw_title = guard
+                .floors
+                .get(floor_id)
+                .and_then(|topo| topo.nodes.iter().find(|n| n.id == node_id))
+                .map(|n| sanitize_env_value(&n.title))
+                .filter(|t| !t.is_empty());
+            let node_name = raw_title.unwrap_or_else(|| sanitize_env_value(node_id));
+            (ipc_addr, node_name)
+        };
 
         let mut env = BTreeMap::new();
         env.insert(ENV_NODE_ID.to_string(), node_id.to_string());
+        env.insert(ENV_NODE_NAME.to_string(), node_name);
         env.insert(ENV_IPC_ADDR.to_string(), ipc_addr);
         env.insert(ENV_TOKEN.to_string(), token);
         Ok(env)
+    }
+
+    pub fn node_title_in_floor(&self, floor_id: &str, node_id: &str) -> Option<String> {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .floors
+            .get(floor_id)
+            .and_then(|topo| topo.nodes.iter().find(|n| n.id == node_id))
+            .map(|n| n.title.trim().to_string())
+            .filter(|t| !t.is_empty())
     }
 
     pub fn revoke_node_token(&self, node_id: &str) {
@@ -494,7 +640,7 @@ impl MessageBroker {
                 let peers = guard
                     .floors
                     .get(&floor_id)
-                    .map(|topo| authorized_peers(&topo.edges, &req.from))
+                    .map(|topo| authorized_peers(topo, &guard.node_statuses, &req.from))
                     .unwrap_or_default();
                 Ok(serde_json::json!({ "peers": peers }))
             }
@@ -521,20 +667,16 @@ impl MessageBroker {
                 let topo = guard.floors.get(&floor_id).ok_or_else(|| {
                     BrokerError::NotFound(format!("topologia do floor '{floor_id}' não sincronizada"))
                 })?;
-                let cable = find_authorized_cable(&topo.edges, &req.from, &to)
-                    .cloned()
-                    .ok_or_else(|| {
-                        BrokerError::AclDenied(format!(
-                            "nenhum cabo habilitado autoriza '{}' -> '{}'",
-                            req.from, to
-                        ))
-                    })?;
+                let (resolved_to, cable) =
+                    resolve_authorized_recipient(topo, &req.from, &to)?;
+                let cable_id = cable.id.clone();
+                let manual_gate = cable.manual_gate;
                 let floor_root = topo.floor_root.clone();
 
-                if guard.state.paused_cables.contains(&cable.id) {
+                if guard.state.paused_cables.contains(&cable_id) {
                     return Err(BrokerError::QueuePaused(format!(
                         "fila do cabo '{}' pausada",
-                        cable.id
+                        cable_id
                     )));
                 }
 
@@ -571,14 +713,14 @@ impl MessageBroker {
 
                 guard.rate_limiter.check_and_record(
                     &req.from,
-                    &cable.id,
+                    &cable_id,
                     Instant::now(),
                     self.max_messages_per_minute,
                 )?;
 
                 let now = utc_now_rfc3339();
                 let id = generate_message_id();
-                let initial_status = if cable.manual_gate {
+                let initial_status = if manual_gate {
                     AckStatus::AwaitingApproval
                 } else {
                     AckStatus::Queued
@@ -587,12 +729,13 @@ impl MessageBroker {
                     id: id.clone(),
                     floor_id: floor_id.clone(),
                     from: req.from,
-                    to,
-                    cable_id: cable.id,
+                    to: resolved_to,
+                    cable_id,
                     message_type,
                     summary: summary.trim().to_string(),
                     artifact_path: format!(".maestrinho/messages/{id}.md"),
                     thread_id: resolved_thread_id,
+                    parent_message_id,
                     hop_count,
                     max_hops: self.max_hops,
                     ack_status: initial_status,
@@ -1311,5 +1454,287 @@ mod tests {
             },
         });
         assert!(matches!(spoof_reply.error, Some(BrokerError::AclDenied(_))));
+    }
+
+    fn make_titled_node(id: &str, title: &str, kind: NodeKind) -> CanvasNode {
+        CanvasNode {
+            id: id.to_string(),
+            title: title.to_string(),
+            kind,
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 200.0,
+            provider: None,
+            content_ref: None,
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn env_for_node_and_peers_include_sanitized_titles_kind_status_and_rename_updates() {
+        let dir = TempDirGuard::new("named-env");
+        let root = dir.path().to_string_lossy().into_owned();
+        let broker = MessageBroker::default();
+        broker.set_ipc_addr(r"\\.\pipe\test-maestrinho".to_string());
+        broker
+            .sync_topology(FloorTopology {
+                project_root: root.clone(),
+                floor_id: "floor-ground".to_string(),
+                floor_root: root.clone(),
+                nodes: vec![
+                    make_titled_node("n-qa", "  QA Revisão\r\n\0  ", NodeKind::Agent),
+                    make_titled_node("n-dev", "Dev Backend", NodeKind::Terminal),
+                ],
+                edges: vec![edge("e1", "n-qa", "n-dev", true, true)],
+            })
+            .expect("sync");
+
+        let qa_env = broker.env_for_node("n-qa", "floor-ground").expect("env");
+        assert_eq!(
+            qa_env.get(ENV_NODE_NAME).map(String::as_str),
+            Some("QA Revisão")
+        );
+        let qa_tok = qa_env.get(ENV_TOKEN).expect("qa tok").clone();
+        let dev_tok = broker.issue_node_token("n-dev", "floor-ground").expect("dev");
+
+        // Explicit status surfaces in list_peers.
+        assert!(broker
+            .handle_request(BrokerRequest {
+                token: dev_tok,
+                from: "n-dev".to_string(),
+                command: BrokerCommand::UpdateStatus {
+                    status: AgentNodeStatus::WaitingInput,
+                },
+            })
+            .ok);
+
+        let peers = broker.handle_request(BrokerRequest {
+            token: qa_tok.clone(),
+            from: "n-qa".to_string(),
+            command: BrokerCommand::Peers,
+        });
+        assert!(peers.ok);
+        let p0 = &peers.data.unwrap()["peers"][0];
+        assert_eq!(p0["nodeId"], "n-dev");
+        assert_eq!(p0["title"], "Dev Backend");
+        assert_eq!(p0["kind"], "terminal");
+        assert_eq!(p0["status"], "waitingInput");
+        assert_eq!(p0["cableId"], "e1");
+        assert_eq!(p0["bidirectional"], true);
+        assert_eq!(p0["manualGate"], true);
+
+        // Renaming via sync_topology updates both env_for_node and list_peers immediately.
+        broker
+            .sync_topology(FloorTopology {
+                project_root: root.clone(),
+                floor_id: "floor-ground".to_string(),
+                floor_root: root,
+                nodes: vec![
+                    make_titled_node("n-qa", "QA Senior", NodeKind::Agent),
+                    make_titled_node("n-dev", "Dev Café", NodeKind::Agent),
+                ],
+                edges: vec![edge("e1", "n-qa", "n-dev", true, false)],
+            })
+            .expect("rename sync");
+
+        let renamed_env = broker.env_for_node("n-qa", "floor-ground").expect("env2");
+        assert_eq!(
+            renamed_env.get(ENV_NODE_NAME).map(String::as_str),
+            Some("QA Senior")
+        );
+        let renamed_tok = renamed_env.get(ENV_TOKEN).expect("tok2").clone();
+        let peers2 = broker.handle_request(BrokerRequest {
+            token: renamed_tok,
+            from: "n-qa".to_string(),
+            command: BrokerCommand::Peers,
+        });
+        let p0_2 = &peers2.data.unwrap()["peers"][0];
+        assert_eq!(p0_2["title"], "Dev Café");
+        assert_eq!(p0_2["kind"], "agent");
+        assert_eq!(p0_2["manualGate"], false);
+        assert_eq!(
+            broker.node_title_in_floor("floor-ground", "n-dev").as_deref(),
+            Some("Dev Café")
+        );
+    }
+
+    #[test]
+    fn resolves_recipient_by_id_exact_title_case_insensitive_ambiguity_and_acl() {
+        let dir = TempDirGuard::new("resolve-name");
+        let root = dir.path().to_string_lossy().into_owned();
+        let broker = MessageBroker::new(8, 30);
+        broker
+            .sync_topology(FloorTopology {
+                project_root: root.clone(),
+                floor_id: "floor-ground".to_string(),
+                floor_root: root,
+                nodes: vec![
+                    make_titled_node("n-sm", "SM", NodeKind::Agent),
+                    make_titled_node("n-rev-1", "Área Café", NodeKind::Agent),
+                    make_titled_node("n-dup-a", "Worker", NodeKind::Agent),
+                    make_titled_node("n-dup-b", "worker", NodeKind::Agent),
+                    make_titled_node("n-unconn", "Área Café", NodeKind::Agent),
+                    make_titled_node("n-isolated", "Isolado", NodeKind::Agent),
+                ],
+                edges: vec![
+                    edge("e-rev", "n-sm", "n-rev-1", true, false),
+                    edge("e-da", "n-sm", "n-dup-a", true, false),
+                    edge("e-db", "n-sm", "n-dup-b", true, false),
+                ],
+            })
+            .expect("sync");
+
+        let sm_tok = broker.issue_node_token("n-sm", "floor-ground").expect("sm");
+        let rev_tok = broker
+            .issue_node_token("n-rev-1", "floor-ground")
+            .expect("rev");
+
+        // Exact nodeId.
+        let by_id: MessageEnvelope = serde_json::from_value(
+            broker
+                .handle_request(BrokerRequest {
+                    token: sm_tok.clone(),
+                    from: "n-sm".to_string(),
+                    command: BrokerCommand::Send {
+                        to: "n-rev-1".to_string(),
+                        message_type: MessageType::Task,
+                        summary: "por id".to_string(),
+                        body: "ok".to_string(),
+                        thread_id: None,
+                        parent_message_id: None,
+                    },
+                })
+                .data
+                .unwrap(),
+        )
+        .expect("by id");
+        assert_eq!(by_id.to, "n-rev-1");
+
+        // Exact title match (ignores unauthorized node with same title "Área Café").
+        let by_title: MessageEnvelope = serde_json::from_value(
+            broker
+                .handle_request(BrokerRequest {
+                    token: sm_tok.clone(),
+                    from: "n-sm".to_string(),
+                    command: BrokerCommand::Send {
+                        to: "  Área Café  ".to_string(),
+                        message_type: MessageType::Task,
+                        summary: "por nome exato".to_string(),
+                        body: "ok".to_string(),
+                        thread_id: None,
+                        parent_message_id: None,
+                    },
+                })
+                .data
+                .unwrap(),
+        )
+        .expect("by exact title");
+        assert_eq!(by_title.to, "n-rev-1");
+
+        // Case-insensitive Unicode title match + parent_message_id persisted on reply envelope.
+        let by_ci: MessageEnvelope = serde_json::from_value(
+            broker
+                .handle_request(BrokerRequest {
+                    token: sm_tok.clone(),
+                    from: "n-sm".to_string(),
+                    command: BrokerCommand::Send {
+                        to: "área café".to_string(),
+                        message_type: MessageType::Task,
+                        summary: "por nome ci".to_string(),
+                        body: "ok".to_string(),
+                        thread_id: None,
+                        parent_message_id: None,
+                    },
+                })
+                .data
+                .unwrap(),
+        )
+        .expect("by ci title");
+        assert_eq!(by_ci.to, "n-rev-1");
+
+        let reply: MessageEnvelope = serde_json::from_value(
+            broker
+                .handle_request(BrokerRequest {
+                    token: rev_tok,
+                    from: "n-rev-1".to_string(),
+                    command: BrokerCommand::Send {
+                        to: "sm".to_string(),
+                        message_type: MessageType::Review,
+                        summary: "resposta".to_string(),
+                        body: "feito".to_string(),
+                        thread_id: None,
+                        parent_message_id: Some(by_ci.id.clone()),
+                    },
+                })
+                .data
+                .unwrap(),
+        )
+        .expect("reply");
+        assert_eq!(reply.to, "n-sm");
+        assert_eq!(reply.parent_message_id.as_deref(), Some(by_ci.id.as_str()));
+        assert_eq!(reply.thread_id, by_ci.thread_id);
+
+        // Exact title wins when distinct casing exists ("Worker" -> n-dup-a).
+        let exact_worker: MessageEnvelope = serde_json::from_value(
+            broker
+                .handle_request(BrokerRequest {
+                    token: sm_tok.clone(),
+                    from: "n-sm".to_string(),
+                    command: BrokerCommand::Send {
+                        to: "Worker".to_string(),
+                        message_type: MessageType::Task,
+                        summary: "worker exato".to_string(),
+                        body: "ok".to_string(),
+                        thread_id: None,
+                        parent_message_id: None,
+                    },
+                })
+                .data
+                .unwrap(),
+        )
+        .expect("exact worker");
+        assert_eq!(exact_worker.to, "n-dup-a");
+
+        // Ambiguous case-insensitive match ("WORKER") fails clearly listing both nodeIds.
+        let ambig = broker.handle_request(BrokerRequest {
+            token: sm_tok.clone(),
+            from: "n-sm".to_string(),
+            command: BrokerCommand::Send {
+                to: "WORKER".to_string(),
+                message_type: MessageType::Task,
+                summary: "ambíguo".to_string(),
+                body: "nope".to_string(),
+                thread_id: None,
+                parent_message_id: None,
+            },
+        });
+        match ambig.error {
+            Some(BrokerError::InvalidPayload(msg)) => {
+                assert!(msg.contains("n-dup-a"), "got: {msg}");
+                assert!(msg.contains("n-dup-b"), "got: {msg}");
+            }
+            other => panic!("expected InvalidPayload ambiguity error, got {other:?}"),
+        }
+
+        // Unconnected node returns clear AclDenied naming the unconnected nodeId.
+        let denied = broker.handle_request(BrokerRequest {
+            token: sm_tok,
+            from: "n-sm".to_string(),
+            command: BrokerCommand::Send {
+                to: "isolado".to_string(),
+                message_type: MessageType::Task,
+                summary: "sem cabo".to_string(),
+                body: "nope".to_string(),
+                thread_id: None,
+                parent_message_id: None,
+            },
+        });
+        match denied.error {
+            Some(BrokerError::AclDenied(msg)) => {
+                assert!(msg.contains("n-isolated"), "got: {msg}");
+            }
+            other => panic!("expected AclDenied, got {other:?}"),
+        }
     }
 }

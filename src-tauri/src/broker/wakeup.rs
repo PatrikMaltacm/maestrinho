@@ -268,8 +268,23 @@ pub fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
 }
 
 pub fn format_wakeup_notice(envelope: &MessageEnvelope, max_summary_chars: usize) -> String {
+    format_wakeup_notice_with_sender(envelope, None, max_summary_chars)
+}
+
+pub fn format_wakeup_notice_with_sender(
+    envelope: &MessageEnvelope,
+    from_title: Option<&str>,
+    max_summary_chars: usize,
+) -> String {
     let id = sanitize_single_line(&envelope.id, 64);
-    let from = sanitize_single_line(&envelope.from, 64);
+    let from_id = sanitize_single_line(&envelope.from, 64);
+    let clean_title = from_title
+        .map(|t| sanitize_single_line(t, 64))
+        .filter(|t| !t.is_empty() && t != &from_id);
+    let sender = match clean_title {
+        Some(title) => format!("{title} ({from_id})"),
+        None => format!("@{from_id}"),
+    };
     let msg_type_raw = serde_json::to_value(envelope.message_type)
         .ok()
         .and_then(|v| v.as_str().map(ToOwned::to_owned))
@@ -278,7 +293,7 @@ pub fn format_wakeup_notice(envelope: &MessageEnvelope, max_summary_chars: usize
     let summary = sanitize_single_line(&envelope.summary, max_summary_chars);
 
     format!(
-        "[maestrinho] Nova msg #{id} de @{from} ({msg_type}): {summary}. Leia com maestrinho read {id}."
+        "[maestrinho] Nova msg #{id} de {sender} ({msg_type}): {summary}. Leia com maestrinho read {id}."
     )
 }
 
@@ -294,7 +309,16 @@ pub fn build_wakeup_payload(
     bracketed_paste: bool,
     max_summary_chars: usize,
 ) -> WakeupPayload {
-    let notice = format_wakeup_notice(envelope, max_summary_chars);
+    build_wakeup_payload_with_sender(envelope, None, bracketed_paste, max_summary_chars)
+}
+
+pub fn build_wakeup_payload_with_sender(
+    envelope: &MessageEnvelope,
+    from_title: Option<&str>,
+    bracketed_paste: bool,
+    max_summary_chars: usize,
+) -> WakeupPayload {
+    let notice = format_wakeup_notice_with_sender(envelope, from_title, max_summary_chars);
     let paste_bytes = if bracketed_paste {
         format!("\x1b[200~{notice}\x1b[201~").into_bytes()
     } else {
@@ -406,8 +430,13 @@ impl WakeupDispatcher {
                 continue;
             }
 
-            let payload =
-                build_wakeup_payload(&msg, bracketed_paste, self.config.max_summary_chars);
+            let from_title = self.broker.node_title_in_floor(&msg.floor_id, &msg.from);
+            let payload = build_wakeup_payload_with_sender(
+                &msg,
+                from_title.as_deref(),
+                bracketed_paste,
+                self.config.max_summary_chars,
+            );
 
             if self
                 .writer
@@ -789,5 +818,76 @@ mod tests {
         dispatcher.start();
         thread::sleep(Duration::from_millis(40));
         dispatcher.stop();
+    }
+
+    #[test]
+    fn wakeup_notice_includes_sanitized_from_title_when_available() {
+        let dir = TempDirGuard::new("title");
+        let root = dir.path().to_string_lossy().into_owned();
+        let broker = Arc::new(MessageBroker::new(4, 20));
+        let mut qa_node = make_node("node-qa");
+        qa_node.title = "QA\r\n\x1b[201~\x1b]0;pwn\x07\x1b[31m Café".to_string();
+        let mut dev_node = make_node("node-dev");
+        dev_node.title = "Dev".to_string();
+
+        broker
+            .sync_topology(FloorTopology {
+                project_root: root.clone(),
+                floor_id: "floor-ground".to_string(),
+                floor_root: root,
+                nodes: vec![qa_node, dev_node],
+                edges: vec![make_edge("e1", "node-qa", "node-dev", false)],
+            })
+            .expect("sync");
+
+        let qa_tok = broker.issue_node_token("node-qa", "floor-ground").expect("qa");
+        let dev_tok = broker.issue_node_token("node-dev", "floor-ground").expect("dev");
+        broker.bind_session_node("pty-dev", "node-dev");
+        broker.handle_request(BrokerRequest {
+            token: dev_tok,
+            from: "node-dev".to_string(),
+            command: BrokerCommand::UpdateStatus {
+                status: AgentNodeStatus::Idle,
+            },
+        });
+
+        let sent = broker.handle_request(BrokerRequest {
+            token: qa_tok,
+            from: "node-qa".to_string(),
+            command: BrokerCommand::Send {
+                to: "node-dev".to_string(),
+                message_type: MessageType::Task,
+                summary: "Revisar".to_string(),
+                body: "corpo".to_string(),
+                thread_id: None,
+                parent_message_id: None,
+            },
+        });
+        let env: MessageEnvelope = serde_json::from_value(sent.data.unwrap()).expect("env");
+
+        let direct = format_wakeup_notice_with_sender(&env, Some("QA"), 120);
+        assert!(direct.contains("de QA (node-qa)"));
+        let fallback = format_wakeup_notice_with_sender(&env, Some("node-qa"), 120);
+        assert!(fallback.contains("de @node-qa (task)"));
+
+        let writer = Arc::new(RecordingWriter::default());
+        let dispatcher = WakeupDispatcher::new(
+            Arc::clone(&broker),
+            writer.clone(),
+            WakeupConfig {
+                idle_silence: Duration::ZERO,
+                submit_delay: Duration::ZERO,
+                dispatch_interval: Duration::from_millis(20),
+                max_summary_chars: 120,
+            },
+        );
+        assert_eq!(dispatcher.dispatch_once(Instant::now()), 1);
+        let writes = writer.writes();
+        let text = String::from_utf8_lossy(&writes[0].1);
+        assert!(text.contains("de QA Café (node-qa)"), "got: {text}");
+        assert!(!text.contains('\x1b'));
+        assert!(!text.contains('\r'));
+        assert!(!text.contains('\n'));
+        assert!(!text.contains("201~"));
     }
 }

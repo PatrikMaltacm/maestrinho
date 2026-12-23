@@ -151,6 +151,16 @@ fn start_platform_server(
         .spawn(move || {
             let mut next_handle = Some(initial_handle);
             loop {
+                if shutdown.load(Ordering::Acquire) {
+                    if let Some(h) = next_handle.take() {
+                        // SAFETY: close owned unused pipe handle on shutdown.
+                        unsafe {
+                            CloseHandle(h as *mut core::ffi::c_void);
+                        }
+                    }
+                    return;
+                }
+
                 let raw = match next_handle.take() {
                     Some(h) => h,
                     None => match create_instance(&wide_name, false) {
@@ -158,6 +168,14 @@ fn start_platform_server(
                         Err(_) => return,
                     },
                 };
+
+                if shutdown.load(Ordering::Acquire) {
+                    // SAFETY: close owned unused pipe handle on shutdown.
+                    unsafe {
+                        CloseHandle(raw as *mut core::ffi::c_void);
+                    }
+                    return;
+                }
 
                 // SAFETY: `raw` is a valid owned named pipe handle created above.
                 let connected = unsafe {
@@ -185,6 +203,10 @@ fn start_platform_server(
                     return;
                 }
 
+                // Pre-create the next listening instance immediately before spawning the worker
+                // to minimize transient ERROR_PIPE_BUSY windows under concurrent A2A clients.
+                next_handle = create_instance(&wide_name, false).ok();
+
                 let worker_broker = Arc::clone(&broker);
                 let _ = thread::Builder::new()
                     .name("broker-pipe-client".to_string())
@@ -205,7 +227,24 @@ fn start_platform_server(
 #[cfg(windows)]
 fn wake_accept_loop(pipe_name: &str) {
     use std::fs::OpenOptions;
-    let _ = OpenOptions::new().read(true).write(true).open(pipe_name);
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY};
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match OpenOptions::new().read(true).write(true).open(pipe_name) {
+            Ok(_) => return,
+            Err(err) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => return,
+            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                if Instant::now() >= deadline {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => return,
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -250,7 +289,52 @@ fn wake_accept_loop(socket_path: &str) {
     let _ = UnixStream::connect(socket_path);
 }
 
-/// Synchronous client helper used by integration tests and future `maestrinho-cli` (#21).
+#[cfg(windows)]
+fn open_named_pipe_with_retry(ipc_addr: &str) -> Result<std::fs::File, BrokerError> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+    use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let wide_name: Vec<u16> = OsStr::new(ipc_addr)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(ipc_addr)
+        {
+            Ok(file) => return Ok(file),
+            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(BrokerError::TransportFailed(format!(
+                        "falha ao conectar no pipe: {err}"
+                    )));
+                }
+                let wait_ms = remaining.as_millis().clamp(1, 200) as u32;
+                // SAFETY: `wide_name` is null-terminated UTF-16 and valid for this call.
+                let waited = unsafe { WaitNamedPipeW(wide_name.as_ptr(), wait_ms) };
+                if waited == 0 {
+                    thread::sleep(Duration::from_millis(5).min(remaining));
+                }
+            }
+            Err(err) => {
+                return Err(BrokerError::TransportFailed(format!(
+                    "falha ao conectar no pipe: {err}"
+                )));
+            }
+        }
+    }
+}
+
+/// Synchronous client helper used by integration tests and `maestrinho-cli`.
 pub fn send_ipc_request(
     ipc_addr: &str,
     request: &BrokerRequest,
@@ -260,11 +344,7 @@ pub fn send_ipc_request(
     payload.push(b'\n');
 
     #[cfg(windows)]
-    let mut stream = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(ipc_addr)
-        .map_err(|err| BrokerError::TransportFailed(format!("falha ao conectar no pipe: {err}")))?;
+    let mut stream = open_named_pipe_with_retry(ipc_addr)?;
 
     #[cfg(unix)]
     let mut stream = std::os::unix::net::UnixStream::connect(ipc_addr)

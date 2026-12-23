@@ -8,7 +8,7 @@ use crate::broker::protocol::{BrokerError, MessageEnvelope, PauseScope};
 use crate::broker::store::BrokerSnapshot;
 use crate::broker::wakeup::{WakeupDispatcher, WakeupProfile};
 use crate::broker::{
-    BrokerInfo, FloorTopology, MessageBroker, ENV_IPC_ADDR, ENV_NODE_ID, ENV_TOKEN,
+    BrokerInfo, FloorTopology, MessageBroker, ENV_IPC_ADDR, ENV_NODE_ID, ENV_NODE_NAME, ENV_TOKEN,
 };
 use crate::contracts::{Workspace, WorkspaceError};
 use crate::floors::{
@@ -86,9 +86,121 @@ pub fn projects_remove(
 pub fn sanitize_broker_env(env: &mut BTreeMap<String, String>) {
     env.retain(|key, _| {
         !key.eq_ignore_ascii_case(ENV_NODE_ID)
+            && !key.eq_ignore_ascii_case(ENV_NODE_NAME)
             && !key.eq_ignore_ascii_case(ENV_IPC_ADDR)
             && !key.eq_ignore_ascii_case(ENV_TOKEN)
     });
+}
+
+fn cli_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "maestrinho-cli.exe"
+    } else {
+        "maestrinho-cli"
+    }
+}
+
+pub fn resolve_cli_bin_dir_from_exe(exe_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let parent = exe_path.parent()?;
+    if parent.as_os_str().is_empty() {
+        return None;
+    }
+    if parent.join(cli_binary_name()).is_file() {
+        Some(parent.to_path_buf())
+    } else {
+        None
+    }
+}
+
+fn strip_windows_verbatim_prefix(raw: &str, windows_semantics: bool) -> &str {
+    if windows_semantics {
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            if !rest.starts_with(r"UNC\") {
+                return rest;
+            }
+        }
+    }
+    raw
+}
+
+fn normalize_path_entry(raw: &str, windows_semantics: bool) -> String {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    let without_prefix = strip_windows_verbatim_prefix(trimmed, windows_semantics);
+    let unified = without_prefix.replace('\\', "/");
+    let stripped = if unified.len() > 1 {
+        let s = unified.trim_end_matches('/');
+        if s.is_empty() {
+            "/"
+        } else {
+            s
+        }
+    } else {
+        unified.as_str()
+    };
+    if windows_semantics {
+        stripped.to_lowercase()
+    } else {
+        stripped.to_string()
+    }
+}
+
+pub fn prepend_dir_to_path_env_with(
+    env: &mut BTreeMap<String, String>,
+    dir: &std::path::Path,
+    system_path: Option<&str>,
+    sep: char,
+    windows_semantics: bool,
+) {
+    let raw_dir = dir.to_string_lossy();
+    let clean_dir = strip_windows_verbatim_prefix(&raw_dir, windows_semantics)
+        .trim()
+        .to_string();
+    if clean_dir.is_empty() || clean_dir.contains('\0') {
+        return;
+    }
+    let target_norm = normalize_path_entry(&clean_dir, windows_semantics);
+    if target_norm.is_empty() {
+        return;
+    }
+
+    let existing_key = env
+        .keys()
+        .find(|key| key.eq_ignore_ascii_case("PATH"))
+        .cloned();
+    let existing_val = existing_key
+        .as_deref()
+        .and_then(|key| env.get(key).map(String::as_str))
+        .or(system_path)
+        .unwrap_or("");
+
+    let already_present = existing_val
+        .split(sep)
+        .any(|entry| normalize_path_entry(entry, windows_semantics) == target_norm);
+    if already_present {
+        if let Some(key) = existing_key {
+            let _ = key;
+        } else if let Some(sys) = system_path {
+            env.insert("PATH".to_string(), sys.to_string());
+        }
+        return;
+    }
+
+    let new_value = if existing_val.trim().is_empty() {
+        clean_dir
+    } else {
+        format!("{clean_dir}{sep}{existing_val}")
+    };
+    let target_key = existing_key.unwrap_or_else(|| "PATH".to_string());
+    env.insert(target_key, new_value);
+}
+
+pub fn prepend_dir_to_path_env(
+    env: &mut BTreeMap<String, String>,
+    dir: &std::path::Path,
+    system_path: Option<&str>,
+) {
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    prepend_dir_to_path_env_with(env, dir, system_path, sep, cfg!(windows));
 }
 
 #[tauri::command]
@@ -101,6 +213,14 @@ pub fn pty_spawn(
 ) -> Result<PtySpawnResponse, PtyError> {
     // Always strip caller-supplied MAESTRINHO_* vars case-insensitively (even when node_id is None).
     sanitize_broker_env(&mut request.env);
+
+    // Expose `maestrinho-cli` on the local PTY PATH when bundled alongside the app binary.
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(cli_dir) = resolve_cli_bin_dir_from_exe(&exe_path) {
+            let sys_path = std::env::var_os("PATH").map(|p| p.to_string_lossy().into_owned());
+            prepend_dir_to_path_env(&mut request.env, &cli_dir, sys_path.as_deref());
+        }
+    }
 
     let inferred_profile = WakeupProfile::infer_from_command(request.command.as_deref());
     let bound_node_id = request.node_id.clone();
@@ -347,6 +467,7 @@ mod tests {
         let mut env = BTreeMap::new();
         env.insert("maestrinho_token".to_string(), "spoofed".to_string());
         env.insert("Maestrinho_Node_Id".to_string(), "qa".to_string());
+        env.insert("maestrinho_node_name".to_string(), "Fake QA".to_string());
         env.insert("MAESTRINHO_IPC_ADDR".to_string(), "evil".to_string());
         env.insert("PATH".to_string(), "C:\\Windows".to_string());
 
@@ -354,5 +475,79 @@ mod tests {
 
         assert_eq!(env.len(), 1);
         assert_eq!(env.get("PATH").map(String::as_str), Some("C:\\Windows"));
+    }
+
+    #[test]
+    fn prepend_dir_to_path_env_preserves_existing_path_and_avoids_duplicates() {
+        // Windows semantics: `;`, case-insensitive, trailing slash / backslash, spaces & accents.
+        let win_dir = std::path::Path::new(r"\\?\C:\Users\USUÁRIO\Área Café\Maestrinho");
+        let mut env = BTreeMap::new();
+        prepend_dir_to_path_env_with(
+            &mut env,
+            win_dir,
+            Some(r"C:\Windows\System32;C:\Tools"),
+            ';',
+            true,
+        );
+        assert_eq!(
+            env.get("PATH").map(String::as_str),
+            Some(r"C:\Users\USUÁRIO\Área Café\Maestrinho;C:\Windows\System32;C:\Tools")
+        );
+
+        // Existing `Path` key containing same directory with different casing/trailing slash must NOT duplicate.
+        let mut env_dup = BTreeMap::new();
+        env_dup.insert(
+            "Path".to_string(),
+            r"c:\users\usuário\área café\maestrinho\;C:\Windows\System32".to_string(),
+        );
+        prepend_dir_to_path_env_with(&mut env_dup, win_dir, None, ';', true);
+        assert_eq!(env_dup.len(), 1);
+        assert_eq!(
+            env_dup.get("Path").map(String::as_str),
+            Some(r"c:\users\usuário\área café\maestrinho\;C:\Windows\System32")
+        );
+
+        // Existing `Path` key without target dir prepends preserving original key.
+        let mut env_existing = BTreeMap::new();
+        env_existing.insert("Path".to_string(), r"C:\Windows".to_string());
+        prepend_dir_to_path_env_with(&mut env_existing, win_dir, None, ';', true);
+        assert_eq!(env_existing.len(), 1);
+        assert_eq!(
+            env_existing.get("Path").map(String::as_str),
+            Some(r"C:\Users\USUÁRIO\Área Café\Maestrinho;C:\Windows")
+        );
+
+        // Unix semantics: `:`, case-sensitive.
+        let unix_dir = std::path::Path::new("/opt/Maestrinho/bin");
+        let mut env_unix = BTreeMap::new();
+        env_unix.insert("PATH".to_string(), "/opt/maestrinho/bin:/usr/bin".to_string());
+        prepend_dir_to_path_env_with(&mut env_unix, unix_dir, None, ':', false);
+        assert_eq!(
+            env_unix.get("PATH").map(String::as_str),
+            Some("/opt/Maestrinho/bin:/opt/maestrinho/bin:/usr/bin")
+        );
+    }
+
+    #[test]
+    fn resolve_cli_bin_dir_only_returns_dir_when_cli_exists() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "maestrinho-cli-dir-Área Café-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let fake_exe = dir.join("maestrinho.exe");
+        std::fs::write(&fake_exe, b"exe").expect("write exe");
+
+        assert!(resolve_cli_bin_dir_from_exe(&fake_exe).is_none());
+
+        let cli = dir.join(cli_binary_name());
+        std::fs::write(&cli, b"cli").expect("write cli");
+        assert_eq!(resolve_cli_bin_dir_from_exe(&fake_exe), Some(dir.clone()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
