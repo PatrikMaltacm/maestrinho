@@ -161,4 +161,26 @@ describe('SpatialCanvas', () => {
     fireEvent.keyDown(window, { key: '=', ctrlKey: true });
     expect(props.onCameraChange).toHaveBeenCalledTimes(1);
   });
+
+  it('ignora Escape e atalhos quando ha modal aria-modal aberta', () => {
+    const { props } = renderCanvas({
+      liftedNodeId: 'n-visible',
+      dockedNodeId: null,
+    });
+
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(modal);
+
+    try {
+      fireEvent.keyDown(window, { key: 'Escape' });
+      fireEvent.keyDown(window, { key: '=', ctrlKey: true });
+      expect(props.onSetLiftedNode).not.toHaveBeenCalled();
+      expect(props.onSetDockedNode).not.toHaveBeenCalled();
+      expect(props.onCameraChange).not.toHaveBeenCalled();
+    } finally {
+      modal.remove();
+    }
+  });
 });

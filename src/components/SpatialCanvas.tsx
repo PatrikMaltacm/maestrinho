@@ -4,7 +4,6 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type WheelEvent,
 } from 'react';
 import {
   centerCameraOnWorldPoint,
@@ -153,6 +152,10 @@ export function SpatialCanvas({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        return;
+      }
+
       if (event.key === 'Escape') {
         if (liftedNodeId) {
           onSetLiftedNode(null);
@@ -210,11 +213,17 @@ export function SpatialCanvas({
       }
     };
 
+    const handleBlur = () => {
+      setSpacePressed(false);
+    };
+
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
     };
   }, [
     dockedNodeId,
@@ -226,6 +235,42 @@ export function SpatialCanvas({
     onSetLiftedNode,
     viewport,
   ]);
+
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element) {
+      return;
+    }
+
+    const handleNativeWheel = (event: WheelEvent) => {
+      const rect = element.getBoundingClientRect();
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+        onCameraChange(
+          zoomAtPoint(
+            floor.camera,
+            {
+              x: event.clientX - rect.left,
+              y: event.clientY - rect.top,
+            },
+            floor.camera.zoom * factor,
+          ),
+        );
+        return;
+      }
+
+      onCameraChange({
+        x: floor.camera.x - event.deltaX,
+        y: floor.camera.y - event.deltaY,
+        zoom: floor.camera.zoom,
+      });
+    };
+
+    // Must be passive: false so preventDefault blocks native WebView2 Ctrl+wheel zoom.
+    element.addEventListener('wheel', handleNativeWheel, { passive: false });
+    return () => element.removeEventListener('wheel', handleNativeWheel);
+  }, [floor.camera, onCameraChange]);
 
   const visibleBounds = useMemo(
     () => getVisibleWorldBounds(floor.camera, viewport),
@@ -240,31 +285,6 @@ export function SpatialCanvas({
     : undefined;
 
   const gridSpacing = Math.max(12, 24 * floor.camera.zoom);
-
-  const handleWheel = (event: WheelEvent<HTMLDivElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (event.ctrlKey || event.metaKey) {
-      event.preventDefault();
-      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-      onCameraChange(
-        zoomAtPoint(
-          floor.camera,
-          {
-            x: event.clientX - rect.left,
-            y: event.clientY - rect.top,
-          },
-          floor.camera.zoom * factor,
-        ),
-      );
-      return;
-    }
-
-    onCameraChange({
-      x: floor.camera.x - event.deltaX,
-      y: floor.camera.y - event.deltaY,
-      zoom: floor.camera.zoom,
-    });
-  };
 
   const handleZoomBy = (factor: number) => {
     onCameraChange(
@@ -294,7 +314,6 @@ export function SpatialCanvas({
       <div
         ref={containerRef}
         data-testid="spatial-canvas"
-        onWheel={handleWheel}
         onPointerDown={(event) => {
           const isMiddleButton = event.button === 1;
           const isSpacePan = spacePressed && event.button === 0;
