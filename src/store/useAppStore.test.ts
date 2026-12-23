@@ -7,6 +7,7 @@ import {
 import { WORKSPACE_SCHEMA_VERSION, type Workspace } from '../types/workspace';
 import * as workspaceClient from '../lib/workspaceClient';
 import * as floorsClient from '../lib/floorsClient';
+import * as brokerClient from '../lib/brokerClient';
 
 vi.mock('../lib/workspaceClient', () => ({
   pickProjectRoot: vi.fn(),
@@ -28,11 +29,24 @@ vi.mock('../lib/floorsClient', async () => {
   };
 });
 
+vi.mock('../lib/brokerClient', async () => {
+  const actual = await vi.importActual<typeof import('../lib/brokerClient')>(
+    './../lib/brokerClient',
+  );
+  return {
+    ...actual,
+    getBrokerSnapshot: vi.fn(),
+    approveBrokerMessage: vi.fn(),
+    rejectBrokerMessage: vi.fn(),
+  };
+});
+
 const mockedOpen = vi.mocked(workspaceClient.openWorkspace);
 const mockedSave = vi.mocked(workspaceClient.saveWorkspace);
 const mockedListFloors = vi.mocked(floorsClient.listFloors);
 const mockedCreateFloor = vi.mocked(floorsClient.createFloor);
 const mockedRemoveFloor = vi.mocked(floorsClient.removeFloor);
+const mockedGetBrokerSnapshot = vi.mocked(brokerClient.getBrokerSnapshot);
 
 function makeWorkspace(): Workspace {
   return {
@@ -392,5 +406,120 @@ describe('useAppStore', () => {
     expect(useAppStore.getState().edgeTraffic['e1']?.pulsing).toBe(true);
     await vi.advanceTimersByTimeAsync(900);
     expect(useAppStore.getState().edgeTraffic['e1']?.pulsing).toBe(false);
+  });
+
+  it('sincroniza edgeTraffic do brokerSnapshot por Floor preservando pulsing e descartando resposta stale', async () => {
+    const ws = makeWorkspace();
+    ws.floors.push({
+      id: 'floor-b',
+      name: 'Floor B',
+      kind: 'worktree',
+      workdir: '.worktrees/b',
+      branch: 'feat/b',
+      camera: { x: 0, y: 0, zoom: 1 },
+      nodes: [],
+      edges: [],
+    });
+    mockedSave.mockResolvedValue(undefined);
+    useAppStore.setState({
+      workspace: ws,
+      edgeTraffic: {
+        'edge-a': { queued: 9, pulsing: true },
+        'edge-old': { queued: 3, pulsing: false },
+      },
+    });
+
+    const makeMsg = (
+      id: string,
+      floorId: string,
+      cableId: string,
+      ackStatus: brokerClient.AckStatus,
+    ): brokerClient.MessageEnvelope => ({
+      id,
+      floorId,
+      from: 'qa',
+      to: 'dev',
+      cableId,
+      type: 'task',
+      summary: id,
+      artifactPath: `.maestrinho/messages/${id}.md`,
+      threadId: 't1',
+      hopCount: 1,
+      maxHops: 8,
+      ackStatus,
+      createdAt: '2026-12-23T00:00:00Z',
+      updatedAt: '2026-12-23T00:00:00Z',
+    });
+
+    mockedGetBrokerSnapshot.mockResolvedValueOnce({
+      ipcAddr: '\\\\.\\pipe\\test',
+      pausedGlobal: false,
+      pausedFloors: [],
+      pausedCables: [],
+      nodeStatuses: {},
+      activeNodes: ['qa', 'dev'],
+      messages: [
+        makeMsg('m1', 'floor-ground', 'edge-a', 'awaitingApproval'),
+        makeMsg('m2', 'floor-ground', 'edge-a', 'queued'),
+        makeMsg('m3', 'floor-ground', 'edge-b', 'delivered'),
+        makeMsg('m4', 'floor-ground', 'edge-old', 'acked'),
+        makeMsg('m5', 'floor-ground', 'edge-old', 'done'),
+        makeMsg('m6', 'floor-ground', 'edge-old', 'rejected'),
+        makeMsg('m7', 'floor-b', 'edge-other-floor', 'queued'),
+      ],
+    });
+
+    await useAppStore.getState().refreshBrokerSnapshot();
+
+    expect(useAppStore.getState().edgeTraffic).toEqual({
+      'edge-a': { queued: 2, pulsing: true },
+      'edge-b': { queued: 1, pulsing: false },
+    });
+
+    // When messages move to acked/done/rejected, queued resets and non-pulsing cable clears.
+    mockedGetBrokerSnapshot.mockResolvedValueOnce({
+      ipcAddr: '\\\\.\\pipe\\test',
+      pausedGlobal: false,
+      pausedFloors: [],
+      pausedCables: [],
+      nodeStatuses: {},
+      activeNodes: ['qa', 'dev'],
+      messages: [
+        makeMsg('m1', 'floor-ground', 'edge-a', 'acked'),
+        makeMsg('m3', 'floor-ground', 'edge-b', 'done'),
+      ],
+    });
+
+    await useAppStore.getState().refreshBrokerSnapshot();
+
+    expect(useAppStore.getState().edgeTraffic).toEqual({
+      'edge-a': { queued: 0, pulsing: true },
+    });
+
+    // Stale snapshot resolved after switching Floor must be ignored.
+    const deferred: {
+      resolve?: (value: brokerClient.BrokerSnapshot) => void;
+    } = {};
+    mockedGetBrokerSnapshot.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+
+    const inflight = useAppStore.getState().refreshBrokerSnapshot();
+    await useAppStore.getState().selectFloor('floor-b');
+    deferred.resolve?.({
+      ipcAddr: '\\\\.\\pipe\\test',
+      pausedGlobal: false,
+      pausedFloors: [],
+      pausedCables: [],
+      nodeStatuses: {},
+      activeNodes: [],
+      messages: [makeMsg('m-stale', 'floor-ground', 'edge-stale', 'queued')],
+    });
+    await inflight;
+
+    expect(useAppStore.getState().edgeTraffic).toEqual({});
   });
 });

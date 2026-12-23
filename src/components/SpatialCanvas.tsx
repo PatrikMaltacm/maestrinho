@@ -41,6 +41,7 @@ interface SpatialCanvasProps {
   onRefreshProviders?: () => void;
   renderNodeContent?: NodeContentRenderer;
   overlayLayer?: ReactNode;
+  floatingLayer?: ReactNode;
   onDismissError: () => void;
   onCameraChange: (camera: CameraState) => void;
   onAddNode: (node: CanvasNode) => void;
@@ -65,7 +66,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (
     target.isContentEditable ||
     target.closest(
-      'input, textarea, select, [contenteditable="true"], [data-terminal-input="true"]',
+      'input, textarea, select, [contenteditable="true"], [data-terminal-input="true"], [data-composer-input="true"]',
     )
   ) {
     return true;
@@ -140,6 +141,7 @@ export function SpatialCanvas({
   onRefreshProviders,
   renderNodeContent,
   overlayLayer,
+  floatingLayer,
   onDismissError,
   onCameraChange,
   onAddNode,
@@ -205,6 +207,9 @@ export function SpatialCanvas({
       }
 
       if (event.key === 'Escape') {
+        if (document.querySelector('[data-composer-overlay-open="true"]')) {
+          return;
+        }
         if (cableDraft) {
           setCableDraft(null);
           return;
@@ -370,10 +375,12 @@ export function SpatialCanvas({
         return;
       }
 
-      // Let terminals and markdown notes scroll their own buffer when wheel occurs without Ctrl/Meta.
+      // Let terminals, markdown notes, and composer scroll independently without panning the canvas.
       if (
         event.target instanceof HTMLElement &&
-        event.target.closest('[data-terminal-input="true"], [data-note-input="true"]')
+        event.target.closest(
+          '[data-terminal-input="true"], [data-note-input="true"], [data-composer-input="true"]',
+        )
       ) {
         return;
       }
@@ -695,6 +702,8 @@ export function SpatialCanvas({
             }
           />
         </div>
+
+        {floatingLayer}
 
         {/* Lifted focus overlay */}
         {liftedNode && (
