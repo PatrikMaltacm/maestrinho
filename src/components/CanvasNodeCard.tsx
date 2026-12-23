@@ -3,13 +3,12 @@ import { useRef } from 'react';
 import type { CanvasNode } from '../types/workspace';
 import { IconTooltip } from './IconTooltip';
 import {
-  AgyIcon,
   CloseIcon,
   DockIcon,
   LiftIcon,
   NoteIcon,
+  ProviderIcon,
   RestoreIcon,
-  TerminalIcon,
   UndockIcon,
 } from './Icons';
 
@@ -44,20 +43,26 @@ interface CanvasNodeCardProps {
   ) => void;
 }
 
-const KIND_LABEL: Record<CanvasNode['kind'], string> = {
-  agent: 'Agente agy',
-  terminal: 'Terminal',
-  note: 'Nota Markdown',
-};
-
-function NodeKindIcon({ kind }: { kind: CanvasNode['kind'] }) {
-  if (kind === 'agent') {
-    return <AgyIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />;
+function getNodeKindLabel(node: CanvasNode): string {
+  if (node.kind === 'note') {
+    return 'Nota Markdown';
   }
-  if (kind === 'note') {
+  if (node.provider?.label) {
+    return node.kind === 'agent' ? `Agente ${node.provider.label}` : node.provider.label;
+  }
+  return node.kind === 'agent' ? 'Agente' : 'Terminal';
+}
+
+function NodeKindIcon({ node }: { node: CanvasNode }) {
+  if (node.kind === 'note') {
     return <NoteIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />;
   }
-  return <TerminalIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />;
+  return (
+    <ProviderIcon
+      kind={node.provider?.kind ?? (node.kind === 'agent' ? 'agy' : 'shell')}
+      className="h-3.5 w-3.5 shrink-0 text-zinc-400"
+    />
+  );
 }
 
 function DefaultNodeContent({ node }: { node: CanvasNode }) {
@@ -180,11 +185,11 @@ export function CanvasNodeCard({
       >
         <div className="flex min-w-0 items-center gap-2">
           <span
-            title={KIND_LABEL[node.kind]}
-            aria-label={KIND_LABEL[node.kind]}
+            title={getNodeKindLabel(node)}
+            aria-label={getNodeKindLabel(node)}
             className="inline-flex shrink-0 items-center justify-center"
           >
-            <NodeKindIcon kind={node.kind} />
+            <NodeKindIcon node={node} />
           </span>
           <span className="truncate text-xs font-medium text-zinc-100">
             {node.title}

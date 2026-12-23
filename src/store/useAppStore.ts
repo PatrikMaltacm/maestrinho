@@ -111,6 +111,7 @@ interface AppState {
   openProjectByPath: (projectRoot: string) => Promise<void>;
   refreshWorktrees: () => Promise<void>;
   refreshProviders: () => Promise<void>;
+  refreshProviderStatus: (providerId: string) => Promise<void>;
   refreshAgyStatus: () => Promise<void>;
   selectFloor: (floorId: string) => Promise<void>;
   updateFloorCamera: (floorId: string, camera: CameraState) => void;
@@ -279,19 +280,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  refreshAgyStatus: async () => {
+  refreshProviderStatus: async (providerId) => {
     set({ providersLoading: true });
     try {
-      const status = await checkProviderStatus('agy');
+      const status = await checkProviderStatus(providerId);
       set((state) => {
-        const exists = state.providers.some((provider) => provider.id === 'agy');
+        const exists = state.providers.some(
+          (provider) => provider.id === providerId,
+        );
         if (!exists) {
           return { providersLoading: false };
         }
         return {
           providersLoading: false,
           providers: state.providers.map((provider) =>
-            provider.id === 'agy'
+            provider.id === providerId
               ? {
                   ...provider,
                   installed: status.state !== 'notInstalled',
@@ -304,6 +307,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch {
       set({ providersLoading: false });
     }
+  },
+
+  refreshAgyStatus: async () => {
+    await get().refreshProviderStatus('agy');
   },
 
   selectFloor: async (floorId) => {

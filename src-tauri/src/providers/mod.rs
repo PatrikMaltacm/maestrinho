@@ -1,4 +1,5 @@
 pub mod agy;
+pub mod cli;
 pub mod registry;
 pub mod shell;
 
@@ -178,6 +179,20 @@ impl ProcessProbe for SystemProcessProbe {
 pub fn validate_floor_cwd(floor_cwd: &str) -> Result<String, ProviderError> {
     let path = validate_cwd(floor_cwd).map_err(|err| ProviderError::InvalidCwd(err.to_string()))?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+pub fn validate_model_flag(model: &str) -> Result<String, ProviderError> {
+    let trimmed = model.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(ProviderError::InvalidOption(
+            "valor de --model inválido: não pode ser vazio, iniciar com '-', conter byte nulo, controle ou whitespace".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 pub fn validate_extra_args(args: &[String]) -> Result<(), ProviderError> {

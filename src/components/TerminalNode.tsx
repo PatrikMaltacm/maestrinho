@@ -3,6 +3,8 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import type { Terminal } from '@xterm/xterm';
 import { resolveFloorCwd } from '../lib/floorHelpers';
 import {
+  getProviderDescriptor,
+  getProviderIdForKind,
   resolveProviderLaunch,
   resolveProviderLogin,
   toPtySpawnRequest,
@@ -15,6 +17,8 @@ import {
 import { webglPool } from '../lib/webglPool';
 import type { CanvasNode, Floor } from '../types/workspace';
 import { AgyStatusBadge } from './AgyStatusBadge';
+import { IconTooltip } from './IconTooltip';
+import { ProviderIcon } from './Icons';
 
 interface TerminalNodeProps {
   projectRoot: string;
@@ -55,13 +59,46 @@ export function TerminalNode({
 
   const floorCwd = resolveFloorCwd(projectRoot, floor.workdir);
   const providerKind = node.provider?.kind ?? 'shell';
-  const isAgy = providerKind === 'agy';
-  const agyInfo = providers.find((provider) => provider.id === 'agy');
-  const agyUnauthenticated =
-    isAgy && agyInfo?.status.state === 'unauthenticated';
+  const providerId =
+    node.metadata.providerId?.trim() || getProviderIdForKind(providerKind);
+  const providerDescriptor = getProviderDescriptor(providerKind);
+  const providerInfo = providers.find((provider) => provider.id === providerId);
+  const isAgy = providerId === 'agy';
+  const isAgentProvider =
+    providerKind !== 'shell' && providerKind !== 'custom';
+  const providerLabel =
+    providerInfo?.label ?? node.provider?.label ?? providerDescriptor.label;
+  const providerUnauthenticated = Boolean(
+    providerInfo?.supportsLogin &&
+      providerInfo.status.state === 'unauthenticated',
+  );
+  const providerNotInstalled =
+    isAgentProvider && providerInfo?.status.state === 'notInstalled';
+
+  const statusMeta = (() => {
+    if (!providerInfo) {
+      return {
+        label: providersLoading ? `${providerLabel}: verificando` : `${providerLabel}: status desconhecido`,
+        dotClass: providersLoading ? 'bg-zinc-500 animate-pulse' : 'bg-zinc-600',
+      };
+    }
+    switch (providerInfo.status.state) {
+      case 'authenticated':
+        return { label: `${providerLabel}: Logado`, dotClass: 'bg-emerald-400' };
+      case 'unauthenticated':
+        return { label: `${providerLabel}: Deslogado`, dotClass: 'bg-amber-400' };
+      case 'notInstalled':
+        return { label: `${providerLabel}: Não instalado`, dotClass: 'bg-rose-400' };
+      case 'timeout':
+        return { label: `${providerLabel}: Timeout`, dotClass: 'bg-amber-400' };
+      case 'error':
+        return { label: `${providerLabel}: Erro`, dotClass: 'bg-rose-400' };
+      case 'notRequired':
+        return { label: `${providerLabel}: Pronto`, dotClass: 'bg-emerald-400/80' };
+    }
+  })();
 
   const buildLaunchRequest = async () => {
-    const providerId = providerKind === 'agy' ? 'agy' : 'shell';
     const spec = await resolveProviderLaunch(providerId, floorCwd);
     return toPtySpawnRequest(spec, floor.id, {
       nodeId: node.id,
@@ -71,7 +108,7 @@ export function TerminalNode({
   };
 
   const buildLoginRequest = async () => {
-    const spec = await resolveProviderLogin('agy', floorCwd);
+    const spec = await resolveProviderLogin(providerId, floorCwd);
     return toPtySpawnRequest(spec, floor.id, {
       nodeId: node.id,
       cols: 80,
@@ -118,7 +155,7 @@ export function TerminalNode({
       session.host.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [node.id, floor.id, floorCwd, providerKind]);
+  }, [node.id, floor.id, floorCwd, providerKind, providerId]);
 
   const disposeWebglAddon = () => {
     if (webglAddonRef.current) {
@@ -212,17 +249,38 @@ export function TerminalNode({
       }}
       className="flex h-full w-full flex-col bg-zinc-950"
     >
-      {(isAgy || snapshot.status === 'error' || snapshot.status === 'exited') && (
+      {(isAgentProvider ||
+        providerNotInstalled ||
+        snapshot.status === 'error' ||
+        snapshot.status === 'exited') && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-zinc-900/60 px-2 py-1 text-[10px]">
           <div className="flex items-center gap-2">
-            {isAgy && (
+            {isAgy ? (
               <AgyStatusBadge
                 providers={providers}
                 loading={providersLoading}
                 onRefresh={onRefreshProviders}
                 tooltipSide="bottom"
               />
-            )}
+            ) : isAgentProvider ? (
+              <IconTooltip label={`${statusMeta.label} · atualizar`} side="bottom">
+                <button
+                  type="button"
+                  data-testid={`provider-status-${providerId}`}
+                  onClick={onRefreshProviders}
+                  disabled={providersLoading}
+                  aria-label={`${statusMeta.label}. Atualizar status`}
+                  className="inline-flex h-6 items-center gap-1.5 rounded-md px-1 text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-40"
+                >
+                  <ProviderIcon kind={providerKind} className="h-3 w-3 shrink-0" />
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 rounded-full ${statusMeta.dotClass}`}
+                  />
+                  <span className="truncate">{statusMeta.label}</span>
+                </button>
+              </IconTooltip>
+            ) : null}
             {snapshot.status === 'error' && snapshot.error && (
               <span className="text-rose-300" role="alert">
                 {snapshot.error}
@@ -236,13 +294,13 @@ export function TerminalNode({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {agyUnauthenticated && (
+            {providerUnauthenticated && (
               <button
                 type="button"
                 onClick={handleStartAgyLogin}
                 className="rounded-md border border-white/15 bg-white/[0.06] px-2 py-0.5 font-medium text-zinc-100 transition hover:bg-white/[0.12]"
               >
-                Fazer login (agy login)
+                {isAgy ? 'Fazer login (agy login)' : `Fazer login (${providerId})`}
               </button>
             )}
             {(snapshot.status === 'exited' || snapshot.status === 'error') && (

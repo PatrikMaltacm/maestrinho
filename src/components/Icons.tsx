@@ -1,3 +1,5 @@
+import type { ProviderKind } from '../types/workspace';
+
 interface IconProps {
   className?: string;
 }
@@ -18,6 +20,73 @@ export function AgyIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
       <path d="M8 2.2l1.6 3.7L13.3 7.5 9.6 9.1 8 12.8 6.4 9.1 2.7 7.5l3.7-1.6z" />
     </svg>
   );
+}
+
+export function ClaudeIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M8 2.4v11.2M3.1 5.2l9.8 5.6M12.9 5.2l-9.8 5.6" />
+    </svg>
+  );
+}
+
+export function CodexIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M5.6 4.4L2.6 8l3 3.6M10.4 4.4l3 3.6-3 3.6" />
+      <path d="M9 3.6L7 12.4" />
+    </svg>
+  );
+}
+
+export function GeminiIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M8 2c.6 3.2 2.8 5.4 6 6-3.2.6-5.4 2.8-6 6-.6-3.2-2.8-5.4-6-6 3.2-.6 5.4-2.8 6-6z" />
+    </svg>
+  );
+}
+
+export function OpenCodeIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <rect x="2.4" y="2.8" width="11.2" height="10.4" rx="1.8" />
+      <path d="M5.6 6.2L7.4 8l-1.8 1.8M8.8 9.8h2" />
+    </svg>
+  );
+}
+
+export function ChevronDownIcon({ className = 'h-3 w-3' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M4.2 6.2L8 10l3.8-3.8" />
+    </svg>
+  );
+}
+
+export function ProviderIcon({
+  kind,
+  className = 'h-3.5 w-3.5',
+}: {
+  kind: ProviderKind | undefined;
+  className?: string;
+}) {
+  switch (kind) {
+    case 'agy':
+      return <AgyIcon className={className} />;
+    case 'claudeCode':
+      return <ClaudeIcon className={className} />;
+    case 'codex':
+      return <CodexIcon className={className} />;
+    case 'geminiCli':
+      return <GeminiIcon className={className} />;
+    case 'openCode':
+      return <OpenCodeIcon className={className} />;
+    case 'shell':
+    case 'custom':
+    default:
+      return <TerminalIcon className={className} />;
+  }
 }
 
 export function TerminalIcon({ className = 'h-3.5 w-3.5' }: IconProps) {

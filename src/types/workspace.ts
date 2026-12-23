@@ -16,7 +16,14 @@ export interface WorkspaceError {
   message: string;
 }
 
-export type ProviderKind = 'agy' | 'shell' | 'custom';
+export type ProviderKind =
+  | 'agy'
+  | 'claudeCode'
+  | 'codex'
+  | 'geminiCli'
+  | 'openCode'
+  | 'shell'
+  | 'custom';
 
 export interface ProviderConfig {
   kind: ProviderKind;

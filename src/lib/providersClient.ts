@@ -89,6 +89,89 @@ export function toPtySpawnRequest(
   };
 }
 
+export interface ProviderDescriptor {
+  id: string;
+  kind: ProviderKind;
+  label: string;
+  shortLabel: string;
+  nodeKind: 'agent' | 'terminal';
+}
+
+export const BUILTIN_PROVIDERS: readonly ProviderDescriptor[] = [
+  {
+    id: 'agy',
+    kind: 'agy',
+    label: 'Antigravity CLI',
+    shortLabel: 'agy',
+    nodeKind: 'agent',
+  },
+  {
+    id: 'claude',
+    kind: 'claudeCode',
+    label: 'Claude Code',
+    shortLabel: 'Claude',
+    nodeKind: 'agent',
+  },
+  {
+    id: 'codex',
+    kind: 'codex',
+    label: 'Codex',
+    shortLabel: 'Codex',
+    nodeKind: 'agent',
+  },
+  {
+    id: 'gemini',
+    kind: 'geminiCli',
+    label: 'Gemini CLI',
+    shortLabel: 'Gemini',
+    nodeKind: 'agent',
+  },
+  {
+    id: 'opencode',
+    kind: 'openCode',
+    label: 'OpenCode',
+    shortLabel: 'OpenCode',
+    nodeKind: 'agent',
+  },
+  {
+    id: 'shell',
+    kind: 'shell',
+    label: 'Shell nativo',
+    shortLabel: 'Shell',
+    nodeKind: 'terminal',
+  },
+];
+
+const SHELL_DESCRIPTOR = BUILTIN_PROVIDERS[BUILTIN_PROVIDERS.length - 1]!;
+
+export function getProviderIdForKind(kind: ProviderKind | undefined): string {
+  switch (kind) {
+    case 'agy':
+      return 'agy';
+    case 'claudeCode':
+      return 'claude';
+    case 'codex':
+      return 'codex';
+    case 'geminiCli':
+      return 'gemini';
+    case 'openCode':
+      return 'opencode';
+    case 'shell':
+    case 'custom':
+    default:
+      return 'shell';
+  }
+}
+
+export function getProviderDescriptor(
+  kind: ProviderKind | undefined,
+): ProviderDescriptor {
+  return (
+    BUILTIN_PROVIDERS.find((provider) => provider.kind === kind) ??
+    SHELL_DESCRIPTOR
+  );
+}
+
 export async function listProviders(): Promise<ProviderInfo[]> {
   return invoke<ProviderInfo[]>('providers_list');
 }

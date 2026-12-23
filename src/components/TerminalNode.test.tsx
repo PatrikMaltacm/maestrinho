@@ -157,4 +157,131 @@ describe('TerminalNode', () => {
       );
     });
   });
+
+  it('resolve launch e login para Claude Code e exibe status discreto para Gemini CLI', async () => {
+    mockedResolveLaunch.mockResolvedValue({
+      providerId: 'claude',
+      command: 'C:\\Users\\João\\.local\\bin\\claude.exe',
+      args: [],
+      cwd: 'D:\\Projetos\\Café',
+      env: {},
+    });
+    mockedResolveLogin.mockResolvedValueOnce({
+      providerId: 'claude',
+      command: 'C:\\Users\\João\\.local\\bin\\claude.exe',
+      args: ['auth', 'login'],
+      cwd: 'D:\\Projetos\\Café',
+      env: {},
+    });
+
+    const claudeNode: CanvasNode = {
+      ...agyNode,
+      id: 'node-claude-1',
+      title: 'Claude 1',
+      provider: {
+        kind: 'claudeCode',
+        label: 'Claude Code',
+        command: null,
+        args: [],
+        env: {},
+      },
+      metadata: { providerId: 'claude' },
+    };
+
+    const { rerender } = render(
+      <TerminalNode
+        projectRoot={'D:\\Projetos\\Café'}
+        floor={floor}
+        node={claudeNode}
+        zoom={1}
+        isVisible
+        isLifted={false}
+        isDocked={false}
+        providers={[
+          {
+            id: 'claude',
+            kind: 'claudeCode',
+            label: 'Claude Code',
+            installed: true,
+            executablePath: 'C:\\Users\\João\\.local\\bin\\claude.exe',
+            supportsLogin: true,
+            supportsModelFlag: true,
+            status: { state: 'unauthenticated' },
+          },
+          {
+            id: 'gemini',
+            kind: 'geminiCli',
+            label: 'Gemini CLI',
+            installed: true,
+            executablePath: 'C:\\bin\\gemini.cmd',
+            supportsLogin: false,
+            supportsModelFlag: true,
+            status: { state: 'notRequired' },
+          },
+        ]}
+        providersLoading={false}
+        onRefreshProviders={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('provider-status-claude')).toHaveTextContent(
+      'Claude Code: Deslogado',
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Fazer login (claude)' }),
+    );
+    await waitFor(() => {
+      expect(mockedResolveLogin).toHaveBeenCalledWith(
+        'claude',
+        'D:\\Projetos\\Café',
+      );
+    });
+
+    const geminiNode: CanvasNode = {
+      ...agyNode,
+      id: 'node-gemini-1',
+      title: 'Gemini 1',
+      provider: {
+        kind: 'geminiCli',
+        label: 'Gemini CLI',
+        command: null,
+        args: [],
+        env: {},
+      },
+      metadata: { providerId: 'gemini' },
+    };
+
+    rerender(
+      <TerminalNode
+        projectRoot={'D:\\Projetos\\Café'}
+        floor={floor}
+        node={geminiNode}
+        zoom={1}
+        isVisible
+        isLifted={false}
+        isDocked={false}
+        providers={[
+          {
+            id: 'gemini',
+            kind: 'geminiCli',
+            label: 'Gemini CLI',
+            installed: true,
+            executablePath: 'C:\\bin\\gemini.cmd',
+            supportsLogin: false,
+            supportsModelFlag: true,
+            status: { state: 'notRequired' },
+          },
+        ]}
+        providersLoading={false}
+        onRefreshProviders={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('provider-status-gemini')).toHaveTextContent(
+      'Gemini CLI: Pronto',
+    );
+    expect(
+      screen.queryByRole('button', { name: /Fazer login/ }),
+    ).not.toBeInTheDocument();
+  });
 });
