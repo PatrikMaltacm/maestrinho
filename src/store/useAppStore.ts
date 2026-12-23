@@ -76,7 +76,6 @@ export function cancelPendingWorkspaceSave(): void {
     pendingSaveTimer = null;
   }
   pendingSaveTarget = null;
-  clearAllEdgePulseTimers();
 }
 
 interface AppState {

@@ -6,6 +6,7 @@ import { FloorsBar } from './components/FloorsBar';
 import { RemoveFloorDialog } from './components/RemoveFloorDialog';
 import {
   cancelPendingWorkspaceSave,
+  clearAllEdgePulseTimers,
   useAppStore,
 } from './store/useAppStore';
 
@@ -28,7 +29,13 @@ export default function App() {
   const createNewFloor = useAppStore((state) => state.createNewFloor);
   const confirmRemoveFloor = useAppStore((state) => state.confirmRemoveFloor);
 
-  useEffect(() => () => cancelPendingWorkspaceSave(), []);
+  useEffect(
+    () => () => {
+      cancelPendingWorkspaceSave();
+      clearAllEdgePulseTimers();
+    },
+    [],
+  );
 
   if (!workspace) {
     return (

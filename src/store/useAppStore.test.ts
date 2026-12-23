@@ -366,14 +366,21 @@ describe('useAppStore', () => {
     mockedSave.mockResolvedValue(undefined);
     useAppStore.setState({ workspace: ws, edgeTraffic: {} });
 
-    // Re-pulse resets the 1500ms window.
+    // Re-pulse resets the 1500ms window and pan/zoom debounce must not cancel pulse timer.
     useAppStore.getState().pulseEdgeTraffic('e1');
     await vi.advanceTimersByTimeAsync(1000);
+    useAppStore.getState().setActiveFloorCamera({ x: 10, y: 20, zoom: 1.1 });
     useAppStore.getState().pulseEdgeTraffic('e1');
     await vi.advanceTimersByTimeAsync(1000);
     expect(useAppStore.getState().edgeTraffic['e1']?.pulsing).toBe(true);
 
     await vi.advanceTimersByTimeAsync(500);
+    expect(useAppStore.getState().edgeTraffic['e1']?.pulsing).toBe(false);
+
+    // Camera change mid-pulse must still let pulsing finish after 1500ms.
+    useAppStore.getState().pulseEdgeTraffic('e1');
+    useAppStore.getState().setActiveFloorCamera({ x: 25, y: 30, zoom: 1.2 });
+    await vi.advanceTimersByTimeAsync(1500);
     expect(useAppStore.getState().edgeTraffic['e1']?.pulsing).toBe(false);
 
     // Switching floor clears old timer so it never shuts off a fresh pulse on the new floor.
