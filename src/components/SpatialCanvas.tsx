@@ -27,6 +27,17 @@ import {
   CanvasNodeCard,
   type NodeContentRenderer,
 } from './CanvasNodeCard';
+import { IconTooltip } from './IconTooltip';
+import {
+  AgyIcon,
+  CloseIcon,
+  FitIcon,
+  MinusIcon,
+  NoteIcon,
+  PlusIcon,
+  ResetViewIcon,
+  TerminalIcon,
+} from './Icons';
 
 interface SpatialCanvasProps {
   projectRoot: string;
@@ -553,141 +564,182 @@ export function SpatialCanvas({
           </div>
         </div>
 
-        {/* Top-left compact Floor & quick-add HUD */}
-        <div className="pointer-events-auto absolute top-3 left-3 z-20 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-2 rounded-lg border border-zinc-800/90 bg-zinc-900/90 px-3 py-1.5 text-[11px] shadow-lg backdrop-blur-xs">
-          <span
-            data-testid="active-floor-cwd"
-            title={activeCwd}
-            className="max-w-[280px] select-all truncate font-mono text-zinc-300"
-          >
-            {activeCwd}
-          </span>
-          <span className="text-zinc-600">|</span>
-          <span className="font-mono text-zinc-400">
-            nós: {floor.nodes.length}
-          </span>
-          <span className="font-mono text-zinc-500">
-            cabos: {floor.edges.length}
-          </span>
-          <span className="text-zinc-600">|</span>
+        {/* Top-center floating Maestri icon toolbar */}
+        <div
+          aria-label="Barra de ferramentas do canvas"
+          data-testid="canvas-top-toolbar"
+          onPointerDown={(event) => event.stopPropagation()}
+          className="pointer-events-auto absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-white/10 bg-zinc-900/90 p-1 shadow-2xl backdrop-blur-sm"
+        >
+          <IconTooltip label="Novo terminal agy" side="bottom">
+            <button
+              type="button"
+              onClick={() =>
+                onAddNode(
+                  createPlaceholderNode(
+                    'agent',
+                    floor.camera,
+                    viewport,
+                    floor.nodes.length,
+                    'agy',
+                  ),
+                )
+              }
+              aria-label="Novo terminal agy"
+              title="Novo terminal agy"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/[0.08] hover:text-zinc-50 focus:outline-none focus:ring-1 focus:ring-white/20"
+            >
+              <AgyIcon className="h-3.5 w-3.5" />
+            </button>
+          </IconTooltip>
+          <IconTooltip label="Novo terminal Shell" side="bottom">
+            <button
+              type="button"
+              onClick={() =>
+                onAddNode(
+                  createPlaceholderNode(
+                    'terminal',
+                    floor.camera,
+                    viewport,
+                    floor.nodes.length,
+                    'shell',
+                  ),
+                )
+              }
+              aria-label="Novo terminal Shell"
+              title="Novo terminal Shell"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/[0.08] hover:text-zinc-50 focus:outline-none focus:ring-1 focus:ring-white/20"
+            >
+              <TerminalIcon className="h-3.5 w-3.5" />
+            </button>
+          </IconTooltip>
+          <IconTooltip label="Nova nota Markdown" side="bottom">
+            <button
+              type="button"
+              onClick={() => {
+                const suggested = createPlaceholderNode(
+                  'note',
+                  floor.camera,
+                  viewport,
+                  floor.nodes.length,
+                );
+                if (onCreateNote) {
+                  onCreateNote(suggested);
+                } else {
+                  onAddNode(suggested);
+                }
+              }}
+              aria-label="Nova nota Markdown"
+              title="Nova nota Markdown"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/[0.08] hover:text-zinc-50 focus:outline-none focus:ring-1 focus:ring-white/20"
+            >
+              <NoteIcon className="h-3.5 w-3.5" />
+            </button>
+          </IconTooltip>
+
+          <span className="mx-1 h-4 w-px bg-white/10" aria-hidden="true" />
+
           <AgyStatusBadge
             providers={providers}
             loading={providersLoading}
             onRefresh={onRefreshProviders}
+            tooltipSide="bottom"
           />
-          <button
-            type="button"
-            onClick={() =>
-              onAddNode(
-                createPlaceholderNode(
-                  'agent',
-                  floor.camera,
-                  viewport,
-                  floor.nodes.length,
-                  'agy',
-                ),
-              )
-            }
-            className="rounded border border-zinc-700 bg-zinc-950/70 px-2 py-0.5 text-[11px] text-zinc-200 transition hover:border-emerald-500/60 hover:text-emerald-300 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+
+          <span className="mx-1 h-4 w-px bg-white/10" aria-hidden="true" />
+
+          <div
+            aria-label="Controles de zoom"
+            className="flex items-center gap-0.5"
           >
-            + agy
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              onAddNode(
-                createPlaceholderNode(
-                  'terminal',
-                  floor.camera,
-                  viewport,
-                  floor.nodes.length,
-                  'shell',
-                ),
-              )
-            }
-            className="rounded border border-zinc-700 bg-zinc-950/70 px-2 py-0.5 text-[11px] text-zinc-200 transition hover:border-sky-500/60 hover:text-sky-300 focus:outline-none focus:ring-1 focus:ring-sky-500/50"
-          >
-            + Shell
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const suggested = createPlaceholderNode(
-                'note',
-                floor.camera,
-                viewport,
-                floor.nodes.length,
-              );
-              if (onCreateNote) {
-                onCreateNote(suggested);
-              } else {
-                onAddNode(suggested);
-              }
-            }}
-            className="rounded border border-zinc-700 bg-zinc-950/70 px-2 py-0.5 text-[11px] text-zinc-200 transition hover:border-amber-500/60 hover:text-amber-300 focus:outline-none focus:ring-1 focus:ring-amber-500/50"
-          >
-            + Nota
-          </button>
+            <IconTooltip label="Reduzir zoom" side="bottom">
+              <button
+                type="button"
+                onClick={() => handleZoomBy(1 / ZOOM_STEP)}
+                aria-label="Reduzir zoom"
+                title="Reduzir zoom"
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/[0.08] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20"
+              >
+                <MinusIcon className="h-3 w-3" />
+              </button>
+            </IconTooltip>
+            <span
+              data-testid="canvas-zoom-label"
+              className="min-w-[40px] text-center font-mono text-[10px] tabular-nums text-zinc-300"
+            >
+              {Math.round(floor.camera.zoom * 100)}%
+            </span>
+            <IconTooltip label="Aumentar zoom" side="bottom">
+              <button
+                type="button"
+                onClick={() => handleZoomBy(ZOOM_STEP)}
+                aria-label="Aumentar zoom"
+                title="Aumentar zoom"
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/[0.08] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20"
+              >
+                <PlusIcon className="h-3 w-3" />
+              </button>
+            </IconTooltip>
+            <IconTooltip label="Resetar câmera (100%)" side="bottom">
+              <button
+                type="button"
+                onClick={() => onCameraChange({ x: 0, y: 0, zoom: 1 })}
+                aria-label="Reset"
+                title="Resetar câmera (100%)"
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/[0.08] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20"
+              >
+                <ResetViewIcon className="h-3 w-3" />
+              </button>
+            </IconTooltip>
+            <IconTooltip label="Ajustar à tela (Fit)" side="bottom">
+              <button
+                type="button"
+                onClick={handleFit}
+                aria-label="Fit"
+                title="Ajustar à tela (Fit)"
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/[0.08] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20"
+              >
+                <FitIcon className="h-3.5 w-3.5" />
+              </button>
+            </IconTooltip>
+          </div>
         </div>
 
         {error && (
           <div
             role="alert"
-            className="pointer-events-auto absolute top-14 left-3 z-30 flex max-w-md items-start justify-between gap-3 rounded-lg border border-rose-500/40 bg-zinc-900/95 px-3 py-2 text-xs text-rose-200 shadow-lg"
+            className="pointer-events-auto absolute top-14 left-1/2 z-30 flex max-w-md -translate-x-1/2 items-start justify-between gap-3 rounded-lg border border-white/15 bg-zinc-900/95 px-3 py-2 text-xs text-rose-200 shadow-lg"
           >
             <span>{error}</span>
             <button
               type="button"
               onClick={onDismissError}
               aria-label="Dispensar erro"
-              className="shrink-0 text-rose-300 hover:text-rose-100"
+              className="shrink-0 text-zinc-400 hover:text-zinc-100"
             >
-              ×
+              <CloseIcon className="h-3.5 w-3.5" />
             </button>
           </div>
         )}
 
-        {/* Bottom-left zoom toolbar */}
+        {/* Quiet bottom-left cwd & node count whisper */}
         <div
-          aria-label="Controles de zoom"
-          className="pointer-events-auto absolute bottom-3 left-3 z-20 flex items-center gap-1 rounded-lg border border-zinc-800/90 bg-zinc-900/90 p-1 text-xs shadow-lg backdrop-blur-xs"
+          className="pointer-events-auto absolute bottom-3 left-3 z-20 flex max-w-[220px] items-center gap-2 font-mono text-[10px] text-zinc-500"
+          title={`${activeCwd} · ${floor.nodes.length} nós · ${floor.edges.length} cabos`}
         >
-          <button
-            type="button"
-            onClick={() => handleZoomBy(1 / ZOOM_STEP)}
-            aria-label="Reduzir zoom"
-            className="rounded px-2 py-1 text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            −
-          </button>
           <span
-            data-testid="canvas-zoom-label"
-            className="min-w-[46px] text-center font-mono text-[11px] text-zinc-200"
+            data-testid="active-floor-cwd"
+            title={activeCwd}
+            className="select-all truncate"
           >
-            {Math.round(floor.camera.zoom * 100)}%
+            {activeCwd}
           </span>
-          <button
-            type="button"
-            onClick={() => handleZoomBy(ZOOM_STEP)}
-            aria-label="Aumentar zoom"
-            className="rounded px-2 py-1 text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            +
-          </button>
-          <button
-            type="button"
-            onClick={() => onCameraChange({ x: 0, y: 0, zoom: 1 })}
-            className="rounded px-2 py-1 text-[11px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            Reset
-          </button>
-          <button
-            type="button"
-            onClick={handleFit}
-            className="rounded px-2 py-1 text-[11px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-          >
-            Fit
-          </button>
+          <span className="shrink-0 text-zinc-700" aria-hidden="true">
+            ·
+          </span>
+          <span data-testid="canvas-node-count" className="shrink-0 tabular-nums">
+            {floor.nodes.length}
+          </span>
         </div>
 
         {/* Bottom-right interactive minimap */}

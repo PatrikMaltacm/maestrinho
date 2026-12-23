@@ -1,6 +1,17 @@
 import type { ReactNode } from 'react';
 import { useRef } from 'react';
 import type { CanvasNode } from '../types/workspace';
+import { IconTooltip } from './IconTooltip';
+import {
+  AgyIcon,
+  CloseIcon,
+  DockIcon,
+  LiftIcon,
+  NoteIcon,
+  RestoreIcon,
+  TerminalIcon,
+  UndockIcon,
+} from './Icons';
 
 export interface NodeRenderContext {
   isVisible: boolean;
@@ -33,11 +44,21 @@ interface CanvasNodeCardProps {
   ) => void;
 }
 
-const KIND_STYLE: Record<CanvasNode['kind'], string> = {
-  agent: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
-  terminal: 'border-sky-500/30 bg-sky-500/10 text-sky-300',
-  note: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
+const KIND_LABEL: Record<CanvasNode['kind'], string> = {
+  agent: 'Agente agy',
+  terminal: 'Terminal',
+  note: 'Nota Markdown',
 };
+
+function NodeKindIcon({ kind }: { kind: CanvasNode['kind'] }) {
+  if (kind === 'agent') {
+    return <AgyIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />;
+  }
+  if (kind === 'note') {
+    return <NoteIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />;
+  }
+  return <TerminalIcon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />;
+}
 
 function DefaultNodeContent({ node }: { node: CanvasNode }) {
   return (
@@ -94,8 +115,8 @@ export function CanvasNodeCard({
   const effectiveVisible = isVisible || isLifted || isDocked;
 
   const containerClass = isCanvas
-    ? 'absolute top-0 left-0 flex flex-col rounded-xl border border-zinc-700/80 bg-zinc-900/95 shadow-xl shadow-black/40'
-    : 'flex h-full w-full flex-col overflow-hidden rounded-xl border border-emerald-500/40 bg-zinc-900 shadow-2xl';
+    ? 'absolute top-0 left-0 flex flex-col rounded-xl border border-white/10 bg-zinc-900/95 shadow-xl shadow-black/50'
+    : 'flex h-full w-full flex-col overflow-hidden rounded-xl border border-white/20 bg-zinc-900 shadow-2xl';
 
   const containerStyle = isCanvas
     ? {
@@ -159,43 +180,69 @@ export function CanvasNodeCard({
       >
         <div className="flex min-w-0 items-center gap-2">
           <span
-            className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${KIND_STYLE[node.kind]}`}
+            title={KIND_LABEL[node.kind]}
+            aria-label={KIND_LABEL[node.kind]}
+            className="inline-flex shrink-0 items-center justify-center"
           >
-            {node.kind}
+            <NodeKindIcon kind={node.kind} />
           </span>
           <span className="truncate text-xs font-medium text-zinc-100">
             {node.title}
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => onToggleLift(node.id)}
-            aria-label={isLifted ? `Restaurar ${node.title}` : `Focar ${node.title}`}
-            title={isLifted ? 'Voltar ao canvas (Esc)' : 'Modo Lift'}
-            className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-emerald-500/60"
+        <div className="flex shrink-0 items-center gap-0.5">
+          <IconTooltip
+            label={isLifted ? 'Restaurar (Esc)' : 'Modo Lift'}
+            side="bottom"
           >
-            {isLifted ? 'Restaurar' : 'Lift'}
-          </button>
-          <button
-            type="button"
-            onClick={() => onToggleDock(node.id)}
-            aria-label={isDocked ? `Desdocar ${node.title}` : `Docar ${node.title}`}
-            title={isDocked ? 'Voltar ao canvas' : 'Docar na lateral'}
-            className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-emerald-500/60"
+            <button
+              type="button"
+              onClick={() => onToggleLift(node.id)}
+              aria-label={
+                isLifted ? `Restaurar ${node.title}` : `Focar ${node.title}`
+              }
+              title={isLifted ? 'Voltar ao canvas (Esc)' : 'Modo Lift'}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20"
+            >
+              {isLifted ? (
+                <RestoreIcon className="h-3.5 w-3.5" />
+              ) : (
+                <LiftIcon className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </IconTooltip>
+          <IconTooltip
+            label={isDocked ? 'Voltar ao canvas' : 'Docar na lateral'}
+            side="bottom"
           >
-            {isDocked ? 'Desdocar' : 'Docar'}
-          </button>
-          <button
-            type="button"
-            onClick={() => onRemove(node.id)}
-            aria-label={`Remover nó ${node.title}`}
-            title="Remover nó"
-            className="rounded px-1.5 py-0.5 text-xs text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300 focus:outline-none focus:ring-1 focus:ring-rose-500/60"
-          >
-            ×
-          </button>
+            <button
+              type="button"
+              onClick={() => onToggleDock(node.id)}
+              aria-label={
+                isDocked ? `Desdocar ${node.title}` : `Docar ${node.title}`
+              }
+              title={isDocked ? 'Voltar ao canvas' : 'Docar na lateral'}
+              className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20"
+            >
+              {isDocked ? (
+                <UndockIcon className="h-3.5 w-3.5" />
+              ) : (
+                <DockIcon className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </IconTooltip>
+          <IconTooltip label="Remover nó" side="bottom">
+            <button
+              type="button"
+              onClick={() => onRemove(node.id)}
+              aria-label={`Remover nó ${node.title}`}
+              title="Remover nó"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition hover:bg-white/[0.06] hover:text-rose-300 focus:outline-none focus:ring-1 focus:ring-white/20"
+            >
+              <CloseIcon className="h-3.5 w-3.5" />
+            </button>
+          </IconTooltip>
         </div>
       </header>
 
@@ -234,7 +281,7 @@ export function CanvasNodeCard({
               event.stopPropagation();
               onStartCableDrag(node.id, 'left', event.clientX, event.clientY);
             }}
-            className="absolute top-1/2 -left-2 z-20 h-4 w-4 -translate-y-1/2 cursor-crosshair rounded-full border-2 border-zinc-500 bg-zinc-950 transition hover:scale-110 hover:border-emerald-400"
+            className="absolute top-1/2 -left-2 z-20 h-3.5 w-3.5 -translate-y-1/2 cursor-crosshair rounded-full border border-zinc-500/80 bg-zinc-950 transition hover:scale-110 hover:border-zinc-200"
           />
           <button
             type="button"
@@ -250,7 +297,7 @@ export function CanvasNodeCard({
               event.stopPropagation();
               onStartCableDrag(node.id, 'right', event.clientX, event.clientY);
             }}
-            className="absolute top-1/2 -right-2 z-20 h-4 w-4 -translate-y-1/2 cursor-crosshair rounded-full border-2 border-zinc-500 bg-zinc-950 transition hover:scale-110 hover:border-emerald-400"
+            className="absolute top-1/2 -right-2 z-20 h-3.5 w-3.5 -translate-y-1/2 cursor-crosshair rounded-full border border-zinc-500/80 bg-zinc-950 transition hover:scale-110 hover:border-zinc-200"
           />
         </>
       )}

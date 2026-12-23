@@ -1,0 +1,172 @@
+interface IconProps {
+  className?: string;
+}
+
+const baseProps = {
+  viewBox: '0 0 16 16',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.45,
+  strokeLinecap: 'round' as const,
+  strokeLinejoin: 'round' as const,
+  'aria-hidden': true as const,
+};
+
+export function AgyIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M8 2.2l1.6 3.7L13.3 7.5 9.6 9.1 8 12.8 6.4 9.1 2.7 7.5l3.7-1.6z" />
+    </svg>
+  );
+}
+
+export function TerminalIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M3.2 4.8l3.2 3.2-3.2 3.2" />
+      <path d="M8.5 11.2h4.3" />
+    </svg>
+  );
+}
+
+export function NoteIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M3.8 2.3h5.4L12.5 5.6v8.1H3.8z" />
+      <path d="M9 2.3v3.4h3.5" />
+      <path d="M5.8 8.3h4.4M5.8 10.8h2.8" />
+    </svg>
+  );
+}
+
+export function FolderSwitchIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M2.2 4.3a1 1 0 0 1 1-1h2.9l1.2 1.5h5.5a1 1 0 0 1 1 1v5.9a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1z" />
+    </svg>
+  );
+}
+
+export function SidebarToggleIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <rect x="2.2" y="2.6" width="11.6" height="10.8" rx="1.6" />
+      <path d="M6 2.8v10.4" />
+    </svg>
+  );
+}
+
+export function PlusIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M8 3.2v9.6M3.2 8h9.6" />
+    </svg>
+  );
+}
+
+export function MinusIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M3.5 8h9" />
+    </svg>
+  );
+}
+
+export function FitIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M2.8 5.6V3.2h2.4M10.8 3.2h2.4v2.4M13.2 10.4v2.4h-2.4M5.2 12.8H2.8v-2.4" />
+      <rect x="5.8" y="5.8" width="4.4" height="4.4" rx="0.6" />
+    </svg>
+  );
+}
+
+export function ResetViewIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M3.4 8a4.6 4.6 0 1 1 1.4 3.3" />
+      <path d="M3.4 4.8v3.2h3.2" />
+    </svg>
+  );
+}
+
+export function RefreshIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M12.8 8a4.8 4.8 0 1 1-1.4-3.4" />
+      <path d="M12.8 2.6v2.6h-2.6" />
+    </svg>
+  );
+}
+
+export function CloseIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" />
+    </svg>
+  );
+}
+
+export function LiftIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M9.6 2.8h3.6v3.6M13.2 2.8L9 7" />
+      <path d="M6.4 13.2H2.8V9.6M2.8 13.2L7 9" />
+    </svg>
+  );
+}
+
+export function RestoreIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M9.5 6.5h3.5M9.5 6.5V3M9.5 6.5L13 3" />
+      <path d="M6.5 9.5H3M6.5 9.5V13M6.5 9.5L3 13" />
+    </svg>
+  );
+}
+
+export function DockIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <rect x="2.2" y="2.6" width="11.6" height="10.8" rx="1.6" />
+      <path d="M10 2.8v10.4" />
+    </svg>
+  );
+}
+
+export function UndockIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <rect x="2.2" y="2.6" width="11.6" height="10.8" rx="1.6" />
+      <path d="M9.2 8H5.5M7 6.5L5.5 8 7 9.5" />
+    </svg>
+  );
+}
+
+export function EditIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M11.3 2.7l2 2-7.8 7.8-2.6.6.6-2.6z" />
+    </svg>
+  );
+}
+
+export function PreviewIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8z" />
+      <circle cx="8" cy="8" r="1.7" />
+    </svg>
+  );
+}
+
+export function BranchIcon({ className = 'h-3 w-3' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <circle cx="4.5" cy="3.8" r="1.5" />
+      <circle cx="4.5" cy="12.2" r="1.5" />
+      <circle cx="11.5" cy="5.5" r="1.5" />
+      <path d="M4.5 5.3v5.4M11.5 7c0 2.5-7 1.3-7 3.7" />
+    </svg>
+  );
+}

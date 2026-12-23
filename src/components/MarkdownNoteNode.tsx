@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { IconTooltip } from './IconTooltip';
+import { EditIcon, PreviewIcon } from './Icons';
 import { resolveFloorCwd } from '../lib/floorHelpers';
 import { MarkdownPreview } from '../lib/markdownPreview';
 import {
@@ -201,32 +203,40 @@ export function MarkdownNoteNode({
       data-note-input="true"
       className="flex h-full w-full flex-col bg-zinc-950"
     >
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/70 px-2.5 py-1 text-[10px]">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setMode('edit')}
-            aria-pressed={mode === 'edit'}
-            className={`rounded px-2 py-0.5 font-medium transition ${
-              mode === 'edit'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            Editar
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('preview')}
-            aria-pressed={mode === 'preview'}
-            className={`rounded px-2 py-0.5 font-medium transition ${
-              mode === 'preview'
-                ? 'bg-zinc-800 text-zinc-100'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            Preview
-          </button>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] bg-zinc-900/60 px-2 py-1 text-[10px]">
+        <div className="flex items-center gap-0.5">
+          <IconTooltip label="Editar Markdown" side="bottom">
+            <button
+              type="button"
+              onClick={() => setMode('edit')}
+              aria-label="Editar"
+              aria-pressed={mode === 'edit'}
+              title="Editar Markdown"
+              className={`flex h-6 w-6 items-center justify-center rounded-md transition ${
+                mode === 'edit'
+                  ? 'bg-white/[0.09] text-zinc-100'
+                  : 'text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200'
+              }`}
+            >
+              <EditIcon className="h-3 w-3" />
+            </button>
+          </IconTooltip>
+          <IconTooltip label="Visualizar Preview" side="bottom">
+            <button
+              type="button"
+              onClick={() => setMode('preview')}
+              aria-label="Preview"
+              aria-pressed={mode === 'preview'}
+              title="Visualizar Preview"
+              className={`flex h-6 w-6 items-center justify-center rounded-md transition ${
+                mode === 'preview'
+                  ? 'bg-white/[0.09] text-zinc-100'
+                  : 'text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200'
+              }`}
+            >
+              <PreviewIcon className="h-3 w-3" />
+            </button>
+          </IconTooltip>
         </div>
 
         <div className="flex min-w-0 items-center gap-2">
@@ -236,25 +246,29 @@ export function MarkdownNoteNode({
           >
             {contentRef}
           </span>
-          <span
-            data-testid={`note-status-${node.id}`}
-            className={
-              saveState === 'error'
-                ? 'text-rose-300'
-                : saveState === 'dirty'
-                  ? 'text-amber-300'
-                  : 'text-zinc-400'
-            }
-          >
-            {statusLabel}
-          </span>
+          <IconTooltip label={statusLabel} side="bottom">
+            <span
+              data-testid={`note-status-${node.id}`}
+              aria-label={statusLabel}
+              title={statusLabel}
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                saveState === 'error'
+                  ? 'bg-rose-400'
+                  : saveState === 'dirty'
+                    ? 'bg-amber-400'
+                    : saveState === 'saving'
+                      ? 'animate-pulse bg-zinc-400'
+                      : 'bg-emerald-400/80'
+              }`}
+            />
+          </IconTooltip>
         </div>
       </div>
 
       {externalConflict && (
         <div
           role="alert"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[10px] text-amber-200"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-zinc-900 px-2.5 py-1.5 text-[10px] text-zinc-200"
         >
           <span>Arquivo alterado externamente no disco.</span>
           <div className="flex items-center gap-1.5">
@@ -270,7 +284,7 @@ export function MarkdownNoteNode({
                 setExternalConflict(null);
                 setSaveState('saved');
               }}
-              className="rounded border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 font-medium hover:bg-amber-500/30"
+              className="rounded border border-white/15 bg-white/[0.08] px-2 py-0.5 font-medium text-zinc-100 hover:bg-white/[0.14]"
             >
               Recarregar do disco
             </button>
@@ -280,7 +294,7 @@ export function MarkdownNoteNode({
                 setExternalConflict(null);
                 void persistNow(content);
               }}
-              className="rounded border border-zinc-600 bg-zinc-800 px-2 py-0.5 text-zinc-200 hover:bg-zinc-700"
+              className="rounded border border-white/10 bg-transparent px-2 py-0.5 text-zinc-300 hover:bg-white/[0.06]"
             >
               Manter minha versão
             </button>

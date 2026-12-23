@@ -142,8 +142,9 @@ describe('TerminalNode', () => {
       'data-terminal-input',
       'true',
     );
-    expect(screen.getByTestId('agy-status-badge')).toHaveTextContent(
-      'agy: Deslogado',
+    expect(screen.getByTestId('agy-status-badge')).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('agy: Deslogado'),
     );
 
     fireEvent.click(

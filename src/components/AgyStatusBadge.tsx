@@ -1,25 +1,28 @@
 import type { ProviderInfo } from '../lib/providersClient';
+import { IconTooltip } from './IconTooltip';
+import { AgyIcon } from './Icons';
 
 interface AgyStatusBadgeProps {
   providers: readonly ProviderInfo[];
   loading: boolean;
   onRefresh?: () => void;
+  tooltipSide?: 'top' | 'bottom' | 'left' | 'right';
 }
 
-function resolveBadgeStyle(
+function resolveStatusIndicator(
   agy: ProviderInfo | undefined,
   loading: boolean,
-): { label: string; className: string } {
+): { label: string; dotClass: string } {
   if (loading && !agy) {
     return {
       label: 'agy: verificando',
-      className: 'border-zinc-700 bg-zinc-900 text-zinc-400',
+      dotClass: 'bg-zinc-500 animate-pulse',
     };
   }
   if (!agy) {
     return {
-      label: 'agy: ?',
-      className: 'border-zinc-700 bg-zinc-900 text-zinc-400',
+      label: 'agy: status desconhecido',
+      dotClass: 'bg-zinc-600',
     };
   }
 
@@ -27,32 +30,32 @@ function resolveBadgeStyle(
     case 'authenticated':
       return {
         label: 'agy: Logado',
-        className: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
+        dotClass: 'bg-emerald-400',
       };
     case 'unauthenticated':
       return {
         label: 'agy: Deslogado',
-        className: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+        dotClass: 'bg-amber-400',
       };
     case 'notInstalled':
       return {
         label: 'agy: Não instalado',
-        className: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
+        dotClass: 'bg-rose-400',
       };
     case 'timeout':
       return {
         label: 'agy: Timeout',
-        className: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+        dotClass: 'bg-amber-400',
       };
     case 'error':
       return {
         label: 'agy: Erro',
-        className: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
+        dotClass: 'bg-rose-400',
       };
     case 'notRequired':
       return {
         label: 'agy: Pronto',
-        className: 'border-zinc-700 bg-zinc-900 text-zinc-300',
+        dotClass: 'bg-zinc-400',
       };
   }
 }
@@ -61,33 +64,58 @@ export function AgyStatusBadge({
   providers,
   loading,
   onRefresh,
+  tooltipSide = 'bottom',
 }: AgyStatusBadgeProps) {
   const agy = providers.find((provider) => provider.id === 'agy');
-  const style = resolveBadgeStyle(agy, loading);
+  const indicator = resolveStatusIndicator(agy, loading);
+  const detail =
+    agy?.status.state === 'error'
+      ? `${indicator.label} — ${agy.status.message}`
+      : agy?.executablePath
+        ? `${indicator.label} (${agy.executablePath})`
+        : indicator.label;
+  const tooltipText = onRefresh
+    ? `${indicator.label} · atualizar`
+    : indicator.label;
 
-  return (
-    <span
-      data-testid="agy-status-badge"
-      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${style.className}`}
-      title={
-        agy?.status.state === 'error'
-          ? agy.status.message
-          : (agy?.executablePath ?? undefined)
-      }
-    >
-      <span>{style.label}</span>
-      {onRefresh && (
+  const content = (
+    <span className="relative inline-flex items-center justify-center">
+      <AgyIcon className="h-3.5 w-3.5 text-zinc-400" />
+      <span
+        aria-hidden="true"
+        className={`absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ring-1 ring-zinc-950 ${indicator.dotClass}`}
+      />
+    </span>
+  );
+
+  if (onRefresh) {
+    return (
+      <IconTooltip label={tooltipText} side={tooltipSide}>
         <button
           type="button"
+          data-testid="agy-status-badge"
           onClick={onRefresh}
           disabled={loading}
-          aria-label="Atualizar status do agy"
-          title="Atualizar status do agy"
-          className="ml-0.5 text-[10px] opacity-75 transition hover:opacity-100 disabled:opacity-40"
+          aria-label={`${indicator.label}. Atualizar status do agy`}
+          title={detail}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-300 transition hover:bg-white/[0.06] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20 disabled:opacity-40"
         >
-          ↻
+          {content}
         </button>
-      )}
-    </span>
+      </IconTooltip>
+    );
+  }
+
+  return (
+    <IconTooltip label={indicator.label} side={tooltipSide}>
+      <span
+        data-testid="agy-status-badge"
+        aria-label={indicator.label}
+        title={detail}
+        className="inline-flex h-6 w-6 items-center justify-center rounded-md"
+      >
+        {content}
+      </span>
+    </IconTooltip>
   );
 }
