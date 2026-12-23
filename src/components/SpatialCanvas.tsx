@@ -112,8 +112,8 @@ function createPlaceholderNode(
     camera,
   );
   const offset = (existingCount % 5) * 28;
-  const width = kind === 'note' ? 300 : 540;
-  const height = kind === 'note' ? 220 : 340;
+  const width = kind === 'note' ? 300 : 680;
+  const height = kind === 'note' ? 220 : 440;
   const idSlug = descriptor?.id ?? kind;
   const id = `node-${idSlug}-${Date.now()}-${existingCount}`;
   const title =

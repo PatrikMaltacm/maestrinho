@@ -449,6 +449,11 @@ fn ensure_essential_env(cmd: &mut CommandBuilder, user_env: &BTreeMap<String, St
     if !has_term && cmd.get_env("TERM").is_none() {
         cmd.env("TERM", "xterm-256color");
     }
+
+    let has_colorterm = user_env.keys().any(|k| k.eq_ignore_ascii_case("COLORTERM"));
+    if !has_colorterm && cmd.get_env("COLORTERM").is_none() {
+        cmd.env("COLORTERM", "truecolor");
+    }
 }
 
 fn build_command(config: &ResolvedSpawnConfig) -> Result<CommandBuilder, PtyError> {
