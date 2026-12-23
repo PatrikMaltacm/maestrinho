@@ -1,5 +1,11 @@
 import { create } from 'zustand';
 import {
+  approveBrokerMessage,
+  getBrokerSnapshot,
+  rejectBrokerMessage,
+  type BrokerSnapshot,
+} from '../lib/brokerClient';
+import {
   buildCableEdgeId,
   validateCableConnection,
   type EdgeTraffic,
@@ -89,8 +95,10 @@ interface AppState {
   pendingRemoveFloorId: string | null;
   liftedNodeId: string | null;
   dockedNodeId: string | null;
+  focusedNodeId: string | null;
   selectedEdgeId: string | null;
   edgeTraffic: Record<string, EdgeTraffic>;
+  brokerSnapshot: BrokerSnapshot | null;
   providers: ProviderInfo[];
   providersLoading: boolean;
 
@@ -124,7 +132,11 @@ interface AppState {
   pulseEdgeTraffic: (edgeId: string) => void;
   setLiftedNode: (nodeId: string | null) => void;
   setDockedNode: (nodeId: string | null) => void;
+  setFocusedNode: (nodeId: string | null) => void;
   toggleLiftNode: (nodeId: string) => void;
+  refreshBrokerSnapshot: () => Promise<void>;
+  approveGatedMessage: (messageId: string) => Promise<void>;
+  rejectGatedMessage: (messageId: string) => Promise<void>;
   createNewFloor: (params: CreateFloorParams) => Promise<boolean>;
   confirmRemoveFloor: (floorId: string, force: boolean) => Promise<boolean>;
 }
@@ -193,8 +205,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   pendingRemoveFloorId: null,
   liftedNodeId: null,
   dockedNodeId: null,
+  focusedNodeId: null,
   selectedEdgeId: null,
   edgeTraffic: {},
+  brokerSnapshot: null,
   providers: [],
   providersLoading: false,
 
@@ -235,8 +249,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         pendingRemoveFloorId: null,
         liftedNodeId: null,
         dockedNodeId: null,
+        focusedNodeId: null,
         selectedEdgeId: null,
         edgeTraffic: {},
+        brokerSnapshot: null,
       });
       void get().refreshProviders();
     } catch (err) {
@@ -311,6 +327,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       error: null,
       liftedNodeId: null,
       dockedNodeId: null,
+      focusedNodeId: null,
       selectedEdgeId: null,
       edgeTraffic: {},
     });
@@ -446,6 +463,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         workspace: updated,
         liftedNodeId: state.liftedNodeId === nodeId ? null : state.liftedNodeId,
         dockedNodeId: state.dockedNodeId === nodeId ? null : state.dockedNodeId,
+        focusedNodeId:
+          state.focusedNodeId === nodeId ? null : state.focusedNodeId,
         selectedEdgeId:
           state.selectedEdgeId && removedEdgeIds.has(state.selectedEdgeId)
             ? null
@@ -666,6 +685,27 @@ export const useAppStore = create<AppState>((set, get) => ({
         nodeId && state.liftedNodeId === nodeId ? null : state.liftedNodeId,
     })),
 
+  setFocusedNode: (nodeId) => set({ focusedNodeId: nodeId }),
+
+  refreshBrokerSnapshot: async () => {
+    try {
+      const snapshot = await getBrokerSnapshot();
+      set({ brokerSnapshot: snapshot });
+    } catch {
+      // Broker IPC may be unavailable in standalone browser dev/tests.
+    }
+  },
+
+  approveGatedMessage: async (messageId) => {
+    await approveBrokerMessage(messageId);
+    await get().refreshBrokerSnapshot();
+  },
+
+  rejectGatedMessage: async (messageId) => {
+    await rejectBrokerMessage(messageId);
+    await get().refreshBrokerSnapshot();
+  },
+
   toggleLiftNode: (nodeId) =>
     set((state) => {
       if (state.liftedNodeId === nodeId) {
@@ -812,6 +852,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         ? {
             liftedNodeId: null,
             dockedNodeId: null,
+            focusedNodeId: null,
             selectedEdgeId: null,
             edgeTraffic: {},
           }

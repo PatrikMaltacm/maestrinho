@@ -314,6 +314,15 @@ export class TerminalSessionManager {
     }
   }
 
+  async writeToNode(nodeId: string, data: string): Promise<boolean> {
+    const session = this.sessions.get(nodeId);
+    if (!session || !session.sessionId || session.status !== 'running') {
+      return false;
+    }
+    await this.ptyApi.write(session.sessionId, data);
+    return true;
+  }
+
   scheduleResize(nodeId: string, cols: number, rows: number): void {
     const session = this.sessions.get(nodeId);
     if (!session || cols <= 0 || rows <= 0) {

@@ -27,6 +27,7 @@ interface TerminalNodeProps {
   providers: readonly ProviderInfo[];
   providersLoading: boolean;
   onRefreshProviders: () => void;
+  onFocusNode?: (nodeId: string) => void;
 }
 
 export function TerminalNode({
@@ -40,6 +41,7 @@ export function TerminalNode({
   providers,
   providersLoading,
   onRefreshProviders,
+  onFocusNode,
 }: TerminalNodeProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const webglAddonRef = useRef<WebglAddon | null>(null);
@@ -199,9 +201,15 @@ export function TerminalNode({
     <div
       data-testid={`terminal-node-${node.id}`}
       data-terminal-input="true"
-      onFocusCapture={() => setFocused(true)}
+      onFocusCapture={() => {
+        setFocused(true);
+        onFocusNode?.(node.id);
+      }}
       onBlurCapture={() => setFocused(false)}
-      onPointerDown={() => terminalSessions.get(node.id)?.terminal.focus()}
+      onPointerDown={() => {
+        onFocusNode?.(node.id);
+        terminalSessions.get(node.id)?.terminal.focus();
+      }}
       className="flex h-full w-full flex-col bg-zinc-950"
     >
       {(isAgy || snapshot.status === 'error' || snapshot.status === 'exited') && (

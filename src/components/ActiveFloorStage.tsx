@@ -1,6 +1,9 @@
+import { useEffect } from 'react';
 import { MarkdownNoteNode } from './MarkdownNoteNode';
+import { PromptComposer } from './PromptComposer';
 import { SpatialCanvas } from './SpatialCanvas';
 import { TerminalNode } from './TerminalNode';
+import { syncBrokerTopology } from '../lib/brokerClient';
 import { formatErrorMessage, resolveFloorCwd } from '../lib/floorHelpers';
 import { createNote, isNoteError } from '../lib/notesClient';
 import { useAppStore } from '../store/useAppStore';
@@ -21,11 +24,20 @@ export function ActiveFloorStage({
 }: ActiveFloorStageProps) {
   const liftedNodeId = useAppStore((state) => state.liftedNodeId);
   const dockedNodeId = useAppStore((state) => state.dockedNodeId);
+  const focusedNodeId = useAppStore((state) => state.focusedNodeId);
   const selectedEdgeId = useAppStore((state) => state.selectedEdgeId);
   const edgeTraffic = useAppStore((state) => state.edgeTraffic);
+  const brokerSnapshot = useAppStore((state) => state.brokerSnapshot);
   const providers = useAppStore((state) => state.providers);
   const providersLoading = useAppStore((state) => state.providersLoading);
   const refreshProviders = useAppStore((state) => state.refreshProviders);
+  const refreshBrokerSnapshot = useAppStore(
+    (state) => state.refreshBrokerSnapshot,
+  );
+  const approveGatedMessage = useAppStore(
+    (state) => state.approveGatedMessage,
+  );
+  const rejectGatedMessage = useAppStore((state) => state.rejectGatedMessage);
   const setActiveFloorCamera = useAppStore(
     (state) => state.setActiveFloorCamera,
   );
@@ -44,7 +56,36 @@ export function ActiveFloorStage({
   const setSelectedEdge = useAppStore((state) => state.setSelectedEdge);
   const setLiftedNode = useAppStore((state) => state.setLiftedNode);
   const setDockedNode = useAppStore((state) => state.setDockedNode);
+  const setFocusedNode = useAppStore((state) => state.setFocusedNode);
   const toggleLiftNode = useAppStore((state) => state.toggleLiftNode);
+
+  const floorRoot = resolveFloorCwd(projectRoot, floor.workdir);
+
+  // Keep Broker ACL topology synced with the active Floor without noisy errors in browser dev/tests.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void syncBrokerTopology({
+        projectRoot,
+        floorId: floor.id,
+        floorRoot,
+        nodes: floor.nodes,
+        edges: floor.edges,
+      })
+        .then(() => refreshBrokerSnapshot())
+        .catch(() => {
+          // Broker IPC may be unavailable outside the Tauri runtime.
+        });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [projectRoot, floor.id, floorRoot, floor.nodes, floor.edges, refreshBrokerSnapshot]);
+
+  // Gently poll Broker snapshot so newly gated messages surface in the Prompt Composer.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void refreshBrokerSnapshot();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [refreshBrokerSnapshot]);
 
   const handleCreateNote = (suggested: CanvasNode) => {
     const originProjectRoot = projectRoot;
@@ -101,6 +142,7 @@ export function ActiveFloorStage({
               providers={providers}
               providersLoading={providersLoading}
               onRefreshProviders={() => void refreshProviders()}
+              onFocusNode={setFocusedNode}
             />
           );
         }
@@ -115,6 +157,20 @@ export function ActiveFloorStage({
         }
         return null;
       }}
+      floatingLayer={
+        <PromptComposer
+          floorId={floor.id}
+          floorRoot={floorRoot}
+          nodes={floor.nodes}
+          liftedNodeId={liftedNodeId}
+          dockedNodeId={dockedNodeId}
+          focusedNodeId={focusedNodeId}
+          brokerSnapshot={brokerSnapshot}
+          onRefreshBroker={refreshBrokerSnapshot}
+          onApproveMessage={approveGatedMessage}
+          onRejectMessage={rejectGatedMessage}
+        />
+      }
       onDismissError={onDismissError}
       onCameraChange={setActiveFloorCamera}
       onAddNode={addCanvasNode}
