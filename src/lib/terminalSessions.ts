@@ -85,6 +85,8 @@ function createDefaultTerminalPair(): {
   terminal: TerminalLike;
   fitAddon: FitAddonLike;
 } {
+  const isWindows =
+    typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
   const terminal = new Terminal({
     cursorBlink: true,
     fontSize: TERMINAL_FONT_SIZE,
@@ -98,6 +100,9 @@ function createDefaultTerminalPair(): {
     },
     scrollback: 5000,
     convertEol: false,
+    ...(isWindows
+      ? { windowsPty: { backend: 'conpty' as const, buildNumber: 22621 } }
+      : {}),
   });
   const fitAddon = new FitAddon();
   terminal.loadAddon(fitAddon);
