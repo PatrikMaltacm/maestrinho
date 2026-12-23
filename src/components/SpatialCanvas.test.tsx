@@ -200,4 +200,77 @@ describe('SpatialCanvas', () => {
     fireEvent.wheel(termArea, { deltaY: -120, ctrlKey: true });
     expect(props.onCameraChange).toHaveBeenCalledTimes(1);
   });
+
+  it('abre menu de providers com status discreto, cria no do provider selecionado e fecha no Escape sem sair do Lift', () => {
+    const onRefreshProviders = vi.fn();
+    const { props } = renderCanvas({
+      liftedNodeId: 'n-visible',
+      onRefreshProviders,
+      providers: [
+        {
+          id: 'agy',
+          kind: 'agy',
+          label: 'Antigravity CLI',
+          installed: true,
+          executablePath: 'C:\\bin\\agy.exe',
+          supportsLogin: true,
+          supportsModelFlag: true,
+          status: { state: 'authenticated' },
+        },
+        {
+          id: 'claude',
+          kind: 'claudeCode',
+          label: 'Claude Code',
+          installed: true,
+          executablePath: 'C:\\Users\\João\\claude.exe',
+          supportsLogin: true,
+          supportsModelFlag: true,
+          status: { state: 'unauthenticated' },
+        },
+        {
+          id: 'gemini',
+          kind: 'geminiCli',
+          label: 'Gemini CLI',
+          installed: false,
+          executablePath: null,
+          supportsLogin: false,
+          supportsModelFlag: true,
+          status: { state: 'notInstalled' },
+        },
+      ],
+    });
+
+    fireEvent.click(screen.getByTestId('provider-menu-trigger'));
+    expect(screen.getByTestId('provider-menu-popover')).toBeInTheDocument();
+    expect(screen.getByTestId('provider-menu-item-claude')).toHaveTextContent(
+      'Deslogado',
+    );
+    expect(screen.getByTestId('provider-menu-item-gemini')).toHaveTextContent(
+      'Não instalado',
+    );
+
+    // Escape fecha o menu sem fechar o modo Lift
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('provider-menu-popover')).not.toBeInTheDocument();
+    expect(props.onSetLiftedNode).not.toHaveBeenCalled();
+
+    // Reabre e seleciona Claude Code
+    fireEvent.click(screen.getByTestId('provider-menu-trigger'));
+    fireEvent.click(screen.getByTestId('provider-menu-item-claude'));
+
+    expect(props.onAddNode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'agent',
+        title: expect.stringContaining('Claude'),
+        provider: expect.objectContaining({
+          kind: 'claudeCode',
+          label: 'Claude Code',
+        }),
+        metadata: expect.objectContaining({
+          providerId: 'claude',
+        }),
+      }),
+    );
+    expect(screen.queryByTestId('provider-menu-popover')).not.toBeInTheDocument();
+  });
 });

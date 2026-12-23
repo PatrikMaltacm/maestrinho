@@ -1,4 +1,5 @@
 pub mod agy;
+pub mod cli;
 pub mod registry;
 pub mod shell;
 
@@ -13,7 +14,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::contracts::ProviderKind;
-use crate::pty::backend::{validate_cwd, PtySpawnRequest};
+use crate::pty::backend::{
+    is_windows_batch_script, validate_cwd, validate_windows_batch_value, PtySpawnRequest,
+};
+#[cfg(windows)]
+use crate::pty::backend::{build_windows_batch_raw_arg, windows_comspec};
 
 pub const DEFAULT_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -133,9 +138,30 @@ pub struct SystemProcessProbe;
 
 impl ProcessProbe for SystemProcessProbe {
     fn run_status(&self, program: &Path, args: &[&str], timeout: Duration) -> ProbeResult {
-        let mut cmd = Command::new(program);
-        cmd.args(args)
-            .stdin(Stdio::null())
+        #[cfg(windows)]
+        let mut cmd = if is_windows_batch_script(program) {
+            use std::os::windows::process::CommandExt;
+            let raw = match build_windows_batch_raw_arg(program, args) {
+                Ok(raw) => raw,
+                Err(err) => return ProbeResult::SpawnError(err.to_string()),
+            };
+            let mut cmd = Command::new(windows_comspec());
+            cmd.args(["/d", "/s", "/c"]).raw_arg(raw);
+            cmd
+        } else {
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            cmd
+        };
+
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            cmd
+        };
+
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
@@ -180,12 +206,40 @@ pub fn validate_floor_cwd(floor_cwd: &str) -> Result<String, ProviderError> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+pub fn validate_model_flag(model: &str) -> Result<String, ProviderError> {
+    let trimmed = model.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(ProviderError::InvalidOption(
+            "valor de --model inválido: não pode ser vazio, iniciar com '-', conter byte nulo, controle ou whitespace".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 pub fn validate_extra_args(args: &[String]) -> Result<(), ProviderError> {
     for arg in args {
-        if arg.contains('\0') {
+        if arg.contains('\0') || arg.contains('\r') || arg.contains('\n') {
             return Err(ProviderError::InvalidOption(
-                "argumento contém byte nulo".to_string(),
+                "argumento contém byte nulo ou quebra de linha".to_string(),
             ));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_args_for_executable(exe: &Path, args: &[String]) -> Result<(), ProviderError> {
+    validate_extra_args(args)?;
+    if is_windows_batch_script(exe) {
+        let exe_str = exe.to_string_lossy();
+        validate_windows_batch_value(&exe_str, "comando batch")
+            .map_err(|err| ProviderError::InvalidOption(err.to_string()))?;
+        for arg in args {
+            validate_windows_batch_value(arg, "argumento batch")
+                .map_err(|err| ProviderError::InvalidOption(err.to_string()))?;
         }
     }
     Ok(())
@@ -210,18 +264,26 @@ pub fn find_executable_in_path(
 ) -> Option<PathBuf> {
     let path_var = env.var_os("PATH")?;
     let dirs = std::env::split_paths(&path_var);
+    let needs_pathext = is_windows && Path::new(name).extension().is_none();
 
-    let extensions: Vec<String> = if is_windows && Path::new(name).extension().is_none() {
+    let extensions: Vec<String> = if needs_pathext {
         let pathext = env
             .var_os("PATHEXT")
             .and_then(|v| v.into_string().ok())
             .unwrap_or_else(|| ".EXE;.CMD;.BAT;.COM".to_string());
-        pathext
+        let mut parsed: Vec<String> = pathext
             .split(';')
             .map(str::trim)
             .filter(|ext| !ext.is_empty())
             .map(|ext| ext.to_ascii_lowercase())
-            .collect()
+            .collect();
+        if parsed.is_empty() {
+            parsed = [".exe", ".cmd", ".bat", ".com"]
+                .iter()
+                .map(|ext| (*ext).to_string())
+                .collect();
+        }
+        parsed
     } else {
         Vec::new()
     };
@@ -230,14 +292,19 @@ pub fn find_executable_in_path(
         if dir.as_os_str().is_empty() {
             continue;
         }
-        let exact = dir.join(name);
-        if env.is_file(&exact) {
-            return Some(exact);
-        }
-        for ext in &extensions {
-            let candidate = dir.join(format!("{name}{ext}"));
-            if env.is_file(&candidate) {
-                return Some(candidate);
+        if needs_pathext {
+            // On Windows, npm/pnpm/yarn install extensionless POSIX `#!/bin/sh` shims alongside
+            // `.cmd`/`.ps1`. Never pick the extensionless file when resolving a name without extension.
+            for ext in &extensions {
+                let candidate = dir.join(format!("{name}{ext}"));
+                if env.is_file(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        } else {
+            let exact = dir.join(name);
+            if env.is_file(&exact) {
+                return Some(exact);
             }
         }
     }
@@ -310,5 +377,41 @@ mod tests {
             ),
             ProbeResult::Timeout
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn system_process_probe_executes_cmd_shim_with_spaces_and_accents_and_blocks_injection() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "maestrinho-probe-Área Café-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let shim = dir.join("shim test.cmd");
+        std::fs::write(
+            &shim,
+            "@echo off\r\nif \"%~1\"==\"auth\" if \"%~2\"==\"status\" exit /b 0\r\nexit /b 1\r\n",
+        )
+        .expect("write temp cmd shim");
+
+        let probe = SystemProcessProbe;
+        assert_eq!(
+            probe.run_status(&shim, &["auth", "status"], Duration::from_secs(3)),
+            ProbeResult::Exited(Some(0))
+        );
+        assert_eq!(
+            probe.run_status(&shim, &["other", "arg"], Duration::from_secs(3)),
+            ProbeResult::Exited(Some(1))
+        );
+        assert!(matches!(
+            probe.run_status(&shim, &["auth & calc.exe"], Duration::from_secs(3)),
+            ProbeResult::SpawnError(_)
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

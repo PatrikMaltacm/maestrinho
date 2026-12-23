@@ -6,8 +6,9 @@ use std::time::Duration;
 use crate::contracts::ProviderKind;
 use crate::providers::{
     find_executable_in_path, validate_env_map, validate_extra_args, validate_floor_cwd,
-    AgentProvider, EnvLookup, LaunchOptions, ProbeResult, ProcessProbe, ProviderAuthStatus,
-    ProviderError, ProviderLaunchSpec, SystemEnvLookup, SystemProcessProbe, DEFAULT_STATUS_TIMEOUT,
+    validate_model_flag, AgentProvider, EnvLookup, LaunchOptions, ProbeResult, ProcessProbe,
+    ProviderAuthStatus, ProviderError, ProviderLaunchSpec, SystemEnvLookup, SystemProcessProbe,
+    DEFAULT_STATUS_TIMEOUT,
 };
 
 pub struct AgyProvider {
@@ -61,20 +62,6 @@ impl AgyProvider {
             None
         }
     }
-}
-
-fn validate_model_flag(model: &str) -> Result<String, ProviderError> {
-    let trimmed = model.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with('-')
-        || trimmed.contains('\0')
-        || trimmed.chars().any(char::is_control)
-    {
-        return Err(ProviderError::InvalidOption(format!(
-            "valor de --model inválido: '{model}'"
-        )));
-    }
-    Ok(trimmed.to_string())
 }
 
 impl AgentProvider for AgyProvider {

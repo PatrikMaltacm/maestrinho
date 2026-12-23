@@ -18,7 +18,11 @@ import {
 } from '../lib/canvasMath';
 import type { EdgeTraffic } from '../lib/cableGraph';
 import { resolveFloorCwd } from '../lib/floorHelpers';
-import type { ProviderInfo } from '../lib/providersClient';
+import {
+  BUILTIN_PROVIDERS,
+  type ProviderDescriptor,
+  type ProviderInfo,
+} from '../lib/providersClient';
 import type { CameraState, CanvasNode, Floor } from '../types/workspace';
 import { AgyStatusBadge } from './AgyStatusBadge';
 import { CableLayer, type CableDraft } from './CableLayer';
@@ -38,6 +42,7 @@ import {
   ResetViewIcon,
   TerminalIcon,
 } from './Icons';
+import { ProviderMenu } from './ProviderMenu';
 
 interface SpatialCanvasProps {
   projectRoot: string;
@@ -90,7 +95,7 @@ function createPlaceholderNode(
   camera: CameraState,
   viewport: ViewportSize,
   existingCount: number,
-  providerKind?: 'agy' | 'shell',
+  descriptor?: ProviderDescriptor,
 ): CanvasNode {
   const center = screenToWorld(
     { x: viewport.width / 2, y: viewport.height / 2 },
@@ -99,31 +104,24 @@ function createPlaceholderNode(
   const offset = (existingCount % 5) * 28;
   const width = kind === 'note' ? 300 : 540;
   const height = kind === 'note' ? 220 : 340;
-  const id = `node-${providerKind ?? kind}-${Date.now()}-${existingCount}`;
+  const idSlug = descriptor?.id ?? kind;
+  const id = `node-${idSlug}-${Date.now()}-${existingCount}`;
   const title =
     kind === 'note'
       ? `Nota ${existingCount + 1}`
-      : providerKind === 'agy'
-        ? `agy ${existingCount + 1}`
-        : `Shell ${existingCount + 1}`;
+      : `${descriptor?.shortLabel ?? 'Shell'} ${existingCount + 1}`;
   const provider =
-    kind === 'note'
+    kind === 'note' || !descriptor
       ? null
-      : providerKind === 'agy'
-        ? {
-            kind: 'agy' as const,
-            label: 'Antigravity CLI',
-            command: null,
-            args: [],
-            env: {},
-          }
-        : {
-            kind: 'shell' as const,
-            label: 'Shell nativo',
-            command: null,
-            args: [],
-            env: {},
-          };
+      : {
+          kind: descriptor.kind,
+          label: descriptor.label,
+          command: null,
+          args: [],
+          env: {},
+        };
+  const metadata: Record<string, string> =
+    kind === 'note' || !descriptor ? {} : { providerId: descriptor.id };
 
   return {
     id,
@@ -135,7 +133,7 @@ function createPlaceholderNode(
     height,
     provider,
     contentRef: kind === 'note' ? `notes/${id}.md` : null,
-    metadata: {},
+    metadata,
   };
 }
 
@@ -574,17 +572,18 @@ export function SpatialCanvas({
           <IconTooltip label="Novo terminal agy" side="bottom">
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                const agyDesc = BUILTIN_PROVIDERS.find((p) => p.id === 'agy');
                 onAddNode(
                   createPlaceholderNode(
                     'agent',
                     floor.camera,
                     viewport,
                     floor.nodes.length,
-                    'agy',
+                    agyDesc,
                   ),
-                )
-              }
+                );
+              }}
               aria-label="Novo terminal agy"
               title="Novo terminal agy"
               className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/[0.08] hover:text-zinc-50 focus:outline-none focus:ring-1 focus:ring-white/20"
@@ -595,17 +594,18 @@ export function SpatialCanvas({
           <IconTooltip label="Novo terminal Shell" side="bottom">
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                const shellDesc = BUILTIN_PROVIDERS.find((p) => p.id === 'shell');
                 onAddNode(
                   createPlaceholderNode(
                     'terminal',
                     floor.camera,
                     viewport,
                     floor.nodes.length,
-                    'shell',
+                    shellDesc,
                   ),
-                )
-              }
+                );
+              }}
               aria-label="Novo terminal Shell"
               title="Novo terminal Shell"
               className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/[0.08] hover:text-zinc-50 focus:outline-none focus:ring-1 focus:ring-white/20"
@@ -613,6 +613,22 @@ export function SpatialCanvas({
               <TerminalIcon className="h-3.5 w-3.5" />
             </button>
           </IconTooltip>
+          <ProviderMenu
+            providers={providers}
+            loading={providersLoading}
+            onRefreshProviders={onRefreshProviders}
+            onSelectProvider={(descriptor) =>
+              onAddNode(
+                createPlaceholderNode(
+                  descriptor.nodeKind,
+                  floor.camera,
+                  viewport,
+                  floor.nodes.length,
+                  descriptor,
+                ),
+              )
+            }
+          />
           <IconTooltip label="Nova nota Markdown" side="bottom">
             <button
               type="button"

@@ -31,6 +31,10 @@ pub enum WorkspaceError {
 #[serde(rename_all = "camelCase")]
 pub enum ProviderKind {
     Agy,
+    ClaudeCode,
+    Codex,
+    GeminiCli,
+    OpenCode,
     Shell,
     Custom,
 }

@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  BUILTIN_PROVIDERS,
   checkProviderStatus,
+  getProviderDescriptor,
+  getProviderIdForKind,
   isProviderError,
   listProviders,
   resolveProviderLaunch,
@@ -96,6 +99,36 @@ describe('providersClient', () => {
     expect(mockedInvoke).toHaveBeenLastCalledWith('provider_resolve_login', {
       providerId: 'agy',
       floorCwd: spec.cwd,
+    });
+  });
+
+  it('mapeia todos os ProviderKind para ids e descritores builtin', () => {
+    expect(BUILTIN_PROVIDERS.map((p) => p.id)).toEqual([
+      'agy',
+      'claude',
+      'codex',
+      'gemini',
+      'opencode',
+      'shell',
+    ]);
+    expect(getProviderIdForKind('agy')).toBe('agy');
+    expect(getProviderIdForKind('claudeCode')).toBe('claude');
+    expect(getProviderIdForKind('codex')).toBe('codex');
+    expect(getProviderIdForKind('geminiCli')).toBe('gemini');
+    expect(getProviderIdForKind('openCode')).toBe('opencode');
+    expect(getProviderIdForKind('shell')).toBe('shell');
+    expect(getProviderIdForKind('custom')).toBe('shell');
+    expect(getProviderIdForKind(undefined)).toBe('shell');
+
+    expect(getProviderDescriptor('claudeCode')).toMatchObject({
+      id: 'claude',
+      label: 'Claude Code',
+      nodeKind: 'agent',
+    });
+    expect(getProviderDescriptor('openCode')).toMatchObject({
+      id: 'opencode',
+      label: 'OpenCode',
+      nodeKind: 'agent',
     });
   });
 });

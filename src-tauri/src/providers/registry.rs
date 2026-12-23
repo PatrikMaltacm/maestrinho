@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::providers::agy::AgyProvider;
+use crate::providers::cli::CliProvider;
 use crate::providers::shell::ShellProvider;
 use crate::providers::{
     AgentProvider, LaunchOptions, ProviderAuthStatus, ProviderError, ProviderInfo,
@@ -19,6 +20,10 @@ impl ProviderRegistry {
     pub fn default_system() -> Self {
         Self::new(vec![
             Arc::new(AgyProvider::default()),
+            Arc::new(CliProvider::default_claude_code()),
+            Arc::new(CliProvider::default_codex()),
+            Arc::new(CliProvider::default_gemini_cli()),
+            Arc::new(CliProvider::default_open_code()),
             Arc::new(ShellProvider::default()),
         ])
     }
@@ -375,5 +380,477 @@ mod tests {
             serde_json::to_value(ProviderError::NotInstalled("agy".to_string())).expect("json");
         assert_eq!(err_json["code"], "notInstalled");
         assert_eq!(err_json["message"], "agy");
+    }
+
+    #[test]
+    fn default_system_registry_contains_all_six_providers_in_order() {
+        let registry = ProviderRegistry::default_system();
+        let ids: Vec<String> = registry.list().into_iter().map(|p| p.id).collect();
+        assert_eq!(
+            ids,
+            vec!["agy", "claude", "codex", "gemini", "opencode", "shell"]
+        );
+    }
+
+    #[test]
+    fn provider_kind_serializes_as_camel_case() {
+        use crate::contracts::ProviderKind;
+
+        let cases = [
+            (ProviderKind::Agy, "agy"),
+            (ProviderKind::ClaudeCode, "claudeCode"),
+            (ProviderKind::Codex, "codex"),
+            (ProviderKind::GeminiCli, "geminiCli"),
+            (ProviderKind::OpenCode, "openCode"),
+            (ProviderKind::Shell, "shell"),
+            (ProviderKind::Custom, "custom"),
+        ];
+        for (kind, expected) in cases {
+            let value = serde_json::to_value(kind).expect("serialize ProviderKind");
+            assert_eq!(value, serde_json::json!(expected));
+            let decoded: ProviderKind =
+                serde_json::from_value(value).expect("deserialize ProviderKind");
+            assert_eq!(decoded, kind);
+        }
+    }
+
+    #[test]
+    fn cli_providers_detect_cross_platform_with_spaces_and_accents() {
+        // Windows: Claude via USERPROFILE\.local\bin with accented username and spaces
+        let user_profile = r"C:\Users\João Silva";
+        let claude_exe = PathBuf::from(user_profile)
+            .join(".local")
+            .join("bin")
+            .join("claude.exe");
+        let claude_env = Arc::new(
+            MockEnv::new()
+                .with_var("USERPROFILE", user_profile)
+                .with_file(&claude_exe),
+        );
+        let claude_probe = Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0))));
+        let claude = CliProvider::claude_code(
+            claude_env,
+            claude_probe.clone(),
+            Duration::from_secs(2),
+            true,
+        );
+        assert_eq!(claude.detect(), Some(claude_exe.clone()));
+        assert_eq!(claude.check_status(), ProviderAuthStatus::Authenticated);
+        assert_eq!(
+            claude_probe.calls(),
+            vec![(
+                claude_exe,
+                vec!["auth".to_string(), "status".to_string()]
+            )]
+        );
+
+        // Windows: Codex via APPDATA\npm\codex.cmd
+        let app_data = r"C:\Users\João Silva\AppData\Roaming";
+        let codex_cmd = PathBuf::from(app_data).join("npm").join("codex.cmd");
+        let codex_env = Arc::new(
+            MockEnv::new()
+                .with_var("APPDATA", app_data)
+                .with_file(&codex_cmd),
+        );
+        let codex_probe = Arc::new(MockProbe::returning(ProbeResult::Exited(Some(1))));
+        let codex = CliProvider::codex(
+            codex_env,
+            codex_probe.clone(),
+            Duration::from_secs(2),
+            true,
+        );
+        assert_eq!(codex.detect(), Some(codex_cmd.clone()));
+        assert_eq!(codex.check_status(), ProviderAuthStatus::Unauthenticated);
+        assert_eq!(
+            codex_probe.calls(),
+            vec![(
+                codex_cmd,
+                vec!["login".to_string(), "status".to_string()]
+            )]
+        );
+
+        // Unix: Gemini via /opt/homebrew/bin/gemini (no status probe)
+        let gemini_bin = PathBuf::from("/opt/homebrew/bin/gemini");
+        let gemini_env = Arc::new(MockEnv::new().with_file(&gemini_bin));
+        let gemini_probe = Arc::new(MockProbe::returning(ProbeResult::Exited(Some(2))));
+        let gemini = CliProvider::gemini_cli(
+            gemini_env,
+            gemini_probe.clone(),
+            Duration::from_secs(2),
+            false,
+        );
+        assert_eq!(gemini.detect(), Some(gemini_bin));
+        assert_eq!(gemini.check_status(), ProviderAuthStatus::NotRequired);
+        assert!(gemini_probe.calls().is_empty());
+
+        // Unix: OpenCode via HOME/.opencode/bin/opencode (no status probe)
+        let opencode_bin = PathBuf::from("/home/joão silva/.opencode/bin/opencode");
+        let opencode_env = Arc::new(
+            MockEnv::new()
+                .with_var("HOME", "/home/joão silva")
+                .with_file(&opencode_bin),
+        );
+        let opencode_probe = Arc::new(MockProbe::returning(ProbeResult::Exited(Some(2))));
+        let opencode = CliProvider::open_code(
+            opencode_env,
+            opencode_probe.clone(),
+            Duration::from_secs(2),
+            false,
+        );
+        assert_eq!(opencode.detect(), Some(opencode_bin));
+        assert_eq!(opencode.check_status(), ProviderAuthStatus::NotRequired);
+        assert!(opencode_probe.calls().is_empty());
+    }
+
+    #[test]
+    fn cli_providers_handle_missing_timeout_unexpected_exit_and_spawn_error() {
+        let empty_env = Arc::new(MockEnv::new());
+        let unused_probe = Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0))));
+
+        let missing_gemini = CliProvider::gemini_cli(
+            empty_env.clone(),
+            unused_probe.clone(),
+            Duration::from_secs(1),
+            true,
+        );
+        assert_eq!(
+            missing_gemini.check_status(),
+            ProviderAuthStatus::NotInstalled
+        );
+        assert!(unused_probe.calls().is_empty());
+
+        let missing_opencode = CliProvider::open_code(
+            empty_env,
+            unused_probe,
+            Duration::from_secs(1),
+            true,
+        );
+        assert_eq!(
+            missing_opencode.check_status(),
+            ProviderAuthStatus::NotInstalled
+        );
+
+        let exe = PathBuf::from(r"C:\bin\claude.exe");
+        let env = Arc::new(MockEnv::new().with_var("PATH", r"C:\bin").with_file(&exe));
+
+        let timeout = CliProvider::claude_code(
+            env.clone(),
+            Arc::new(MockProbe::returning(ProbeResult::Timeout)),
+            Duration::from_secs(1),
+            true,
+        );
+        assert_eq!(timeout.check_status(), ProviderAuthStatus::Timeout);
+
+        let unexpected = CliProvider::claude_code(
+            env.clone(),
+            Arc::new(MockProbe::returning(ProbeResult::Exited(Some(127)))),
+            Duration::from_secs(1),
+            true,
+        );
+        assert!(matches!(
+            unexpected.check_status(),
+            ProviderAuthStatus::Error(_)
+        ));
+
+        let no_code = CliProvider::claude_code(
+            env.clone(),
+            Arc::new(MockProbe::returning(ProbeResult::Exited(None))),
+            Duration::from_secs(1),
+            true,
+        );
+        assert!(matches!(no_code.check_status(), ProviderAuthStatus::Error(_)));
+
+        let spawn_err = CliProvider::claude_code(
+            env,
+            Arc::new(MockProbe::returning(ProbeResult::SpawnError(
+                "permission denied".to_string(),
+            ))),
+            Duration::from_secs(1),
+            true,
+        );
+        assert_eq!(
+            spawn_err.check_status(),
+            ProviderAuthStatus::Error("permission denied".to_string())
+        );
+    }
+
+    #[test]
+    fn cli_providers_launch_validation_blocks_injection_and_invalid_cwd() {
+        let floor_dir = make_temp_floor_dir("cli-Área Café");
+        let floor_str = floor_dir.to_string_lossy().into_owned();
+        let bin_dir = r"C:\Program Files\Agents";
+        let env = Arc::new(
+            MockEnv::new()
+                .with_var("PATH", bin_dir)
+                .with_file(PathBuf::from(bin_dir).join("claude.exe"))
+                .with_file(PathBuf::from(bin_dir).join("codex.exe"))
+                .with_file(PathBuf::from(bin_dir).join("gemini.exe"))
+                .with_file(PathBuf::from(bin_dir).join("opencode.exe")),
+        );
+        let probe = Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0))));
+
+        let claude = CliProvider::claude_code(env.clone(), probe.clone(), Duration::from_secs(1), true);
+        let codex = CliProvider::codex(env.clone(), probe.clone(), Duration::from_secs(1), true);
+        let gemini = CliProvider::gemini_cli(env.clone(), probe.clone(), Duration::from_secs(1), true);
+        let opencode = CliProvider::open_code(env, probe, Duration::from_secs(1), true);
+
+        let mut custom_env = BTreeMap::new();
+        custom_env.insert("CUSTOM_FLAG".to_string(), "1".to_string());
+
+        let claude_spec = claude
+            .resolve_launch(
+                &floor_str,
+                &LaunchOptions {
+                    model: Some("claude-sonnet-4-5".to_string()),
+                    extra_args: vec!["--print".to_string()],
+                    env: custom_env.clone(),
+                },
+            )
+            .expect("claude launch");
+        assert_eq!(claude_spec.provider_id, "claude");
+        assert_eq!(
+            claude_spec.args,
+            vec!["--model", "claude-sonnet-4-5", "--print"]
+        );
+        assert_eq!(claude_spec.cwd, floor_str);
+        assert_eq!(claude_spec.env, custom_env);
+
+        let opencode_spec = opencode
+            .resolve_launch(
+                &floor_str,
+                &LaunchOptions {
+                    model: Some("anthropic/claude-sonnet-4-5".to_string()),
+                    extra_args: Vec::new(),
+                    env: BTreeMap::new(),
+                },
+            )
+            .expect("opencode launch");
+        assert_eq!(
+            opencode_spec.args,
+            vec!["--model", "anthropic/claude-sonnet-4-5"]
+        );
+
+        // Login specs
+        assert_eq!(
+            claude.resolve_login(&floor_str).expect("claude login").args,
+            vec!["auth", "login"]
+        );
+        assert_eq!(
+            codex.resolve_login(&floor_str).expect("codex login").args,
+            vec!["login"]
+        );
+        assert_eq!(
+            opencode
+                .resolve_login(&floor_str)
+                .expect("opencode login")
+                .args,
+            vec!["auth", "login"]
+        );
+        assert!(matches!(
+            gemini.resolve_login(&floor_str),
+            Err(ProviderError::InvalidOption(_))
+        ));
+
+        // Reject leading '-', whitespace, NUL, control chars, and empty model
+        for bad_model in [
+            "",
+            "   ",
+            "-m",
+            "--danger=true",
+            "gpt-4o --exec",
+            "model\0evil",
+            "model\nevil",
+        ] {
+            let err = claude.resolve_launch(
+                &floor_str,
+                &LaunchOptions {
+                    model: Some(bad_model.to_string()),
+                    extra_args: Vec::new(),
+                    env: BTreeMap::new(),
+                },
+            );
+            assert!(
+                matches!(err, Err(ProviderError::InvalidOption(_))),
+                "expected InvalidOption for model={bad_model:?}, got {err:?}"
+            );
+        }
+
+        // Reject NUL in extra_args
+        assert!(matches!(
+            codex.resolve_launch(
+                &floor_str,
+                &LaunchOptions {
+                    model: None,
+                    extra_args: vec!["--flag\0bad".to_string()],
+                    env: BTreeMap::new(),
+                },
+            ),
+            Err(ProviderError::InvalidOption(_))
+        ));
+
+        // Reject invalid env key/value (must not leak secret values in error message)
+        let mut bad_env = BTreeMap::new();
+        bad_env.insert("API_KEY".to_string(), "super-secret\0value".to_string());
+        let env_err = gemini
+            .resolve_launch(
+                &floor_str,
+                &LaunchOptions {
+                    model: None,
+                    extra_args: Vec::new(),
+                    env: bad_env,
+                },
+            )
+            .expect_err("expected InvalidOption for NUL env value");
+        assert!(!env_err.to_string().contains("super-secret"));
+
+        // Reject missing floor cwd
+        assert!(matches!(
+            gemini.resolve_launch(r"Z:\missing\maestrinho-floor", &LaunchOptions::default()),
+            Err(ProviderError::InvalidCwd(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&floor_dir);
+    }
+
+    #[test]
+    fn find_executable_in_path_windows_skips_extensionless_posix_shim() {
+        let bin_dir = r"C:\Users\João Silva\AppData\Roaming\npm";
+        let posix_shim = PathBuf::from(bin_dir).join("codex");
+        let cmd_shim = PathBuf::from(bin_dir).join("codex.cmd");
+        let exe_bin = PathBuf::from(bin_dir).join("codex.exe");
+
+        // Extensionless POSIX shim + `.cmd` -> must pick `.cmd`, never extensionless shim.
+        let env_cmd = MockEnv::new()
+            .with_var("PATH", bin_dir)
+            .with_file(&posix_shim)
+            .with_file(&cmd_shim);
+        assert_eq!(
+            crate::providers::find_executable_in_path(&env_cmd, "codex", true),
+            Some(cmd_shim.clone())
+        );
+
+        // Extensionless POSIX shim + `.cmd` + `.exe` -> must pick `.exe` per default PATHEXT.
+        let env_exe = MockEnv::new()
+            .with_var("PATH", bin_dir)
+            .with_file(&posix_shim)
+            .with_file(&cmd_shim)
+            .with_file(&exe_bin);
+        assert_eq!(
+            crate::providers::find_executable_in_path(&env_exe, "codex", true),
+            Some(exe_bin)
+        );
+
+        // Only extensionless POSIX shim on Windows -> must return None.
+        let env_posix_only = MockEnv::new()
+            .with_var("PATH", bin_dir)
+            .with_file(&posix_shim);
+        assert_eq!(
+            crate::providers::find_executable_in_path(&env_posix_only, "codex", true),
+            None
+        );
+
+        // On Unix, extensionless file is still valid and returned.
+        assert_eq!(
+            crate::providers::find_executable_in_path(&env_posix_only, "codex", false),
+            Some(posix_shim)
+        );
+    }
+
+    #[test]
+    fn cli_fallback_prefers_exe_over_cmd_shim_and_blocks_batch_metacharacters() {
+        let floor_dir = make_temp_floor_dir("cli-batch-Área Café");
+        let floor_str = floor_dir.to_string_lossy().into_owned();
+        let app_data = r"C:\Users\João Silva\AppData\Roaming";
+        let user_profile = r"C:\Users\João Silva";
+        let npm_cmd = PathBuf::from(app_data).join("npm").join("claude.cmd");
+        let npm_exe = PathBuf::from(app_data).join("npm").join("claude.exe");
+        let local_exe = PathBuf::from(user_profile)
+            .join(".local")
+            .join("bin")
+            .join("claude.exe");
+
+        // When `.cmd` and `.exe` both exist in fallback dirs, `.exe` wins.
+        let env_both = Arc::new(
+            MockEnv::new()
+                .with_var("APPDATA", app_data)
+                .with_var("USERPROFILE", user_profile)
+                .with_file(&npm_cmd)
+                .with_file(&local_exe),
+        );
+        let claude_both = CliProvider::claude_code(
+            env_both,
+            Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0)))),
+            Duration::from_secs(1),
+            true,
+        );
+        assert_eq!(claude_both.detect(), Some(local_exe));
+
+        // Within %APPDATA%\npm itself, `.exe` wins over `.cmd`.
+        let env_npm_both = Arc::new(
+            MockEnv::new()
+                .with_var("APPDATA", app_data)
+                .with_file(&npm_cmd)
+                .with_file(&npm_exe),
+        );
+        let claude_npm_both = CliProvider::claude_code(
+            env_npm_both,
+            Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0)))),
+            Duration::from_secs(1),
+            true,
+        );
+        assert_eq!(claude_npm_both.detect(), Some(npm_exe));
+
+        // When only `.cmd` exists, launch accepts safe args and rejects cmd.exe metacharacters.
+        let env_cmd_only = Arc::new(
+            MockEnv::new()
+                .with_var("APPDATA", app_data)
+                .with_file(&npm_cmd),
+        );
+        let claude_cmd = CliProvider::claude_code(
+            env_cmd_only,
+            Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0)))),
+            Duration::from_secs(1),
+            true,
+        );
+        assert_eq!(claude_cmd.detect(), Some(npm_cmd));
+
+        assert!(claude_cmd
+            .resolve_launch(
+                &floor_str,
+                &LaunchOptions {
+                    model: Some("claude-sonnet-4-5".to_string()),
+                    extra_args: vec!["--verbose".to_string()],
+                    env: BTreeMap::new(),
+                },
+            )
+            .is_ok());
+
+        for bad_arg in [
+            "a & calc.exe",
+            "a|whoami",
+            "a<in",
+            "a>out",
+            "a^b",
+            "%COMSPEC%",
+            "!SECRET!",
+            "\"quoted\"",
+            "line1\nline2",
+            "line1\rline2",
+        ] {
+            let res = claude_cmd.resolve_launch(
+                &floor_str,
+                &LaunchOptions {
+                    model: None,
+                    extra_args: vec![bad_arg.to_string()],
+                    env: BTreeMap::new(),
+                },
+            );
+            assert!(
+                matches!(res, Err(ProviderError::InvalidOption(_))),
+                "expected InvalidOption for batch arg={bad_arg:?}, got {res:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&floor_dir);
     }
 }

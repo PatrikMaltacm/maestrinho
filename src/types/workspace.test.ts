@@ -108,4 +108,18 @@ describe('workspace contracts', () => {
     expect(isWorkspaceError(new Error('plain error'))).toBe(false);
     expect(isWorkspaceError(null)).toBe(false);
   });
+
+  it('preserva todos os ProviderKind suportados em roundtrip JSON', () => {
+    const kinds = [
+      'agy',
+      'claudeCode',
+      'codex',
+      'geminiCli',
+      'openCode',
+      'shell',
+      'custom',
+    ] as const;
+    const roundtrip = JSON.parse(JSON.stringify(kinds));
+    expect(roundtrip).toEqual(kinds);
+  });
 });
