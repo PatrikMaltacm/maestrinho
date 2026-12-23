@@ -50,6 +50,8 @@ export interface CableEdge {
   kind: CableKind;
   label: string | null;
   enabled: boolean;
+  bidirectional: boolean;
+  manualGate: boolean;
 }
 
 export interface CameraState {

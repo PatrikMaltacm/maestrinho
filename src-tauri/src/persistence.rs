@@ -412,6 +412,8 @@ mod tests {
                         kind: CableKind::Control,
                         label: Some("delegate".to_string()),
                         enabled: true,
+                        bidirectional: false,
+                        manual_gate: true,
                     }],
                 },
                 Floor {
@@ -625,6 +627,21 @@ mod tests {
         fs::remove_dir(&junction_path).expect("remove junction link");
         cleanup_dir(&project_dir);
         cleanup_dir(&external_dir);
+    }
+
+    #[test]
+    fn cable_edge_defaults_preserve_backward_compatibility() {
+        let legacy_json = r#"{
+            "id": "e-legacy",
+            "sourceNodeId": "a",
+            "targetNodeId": "b",
+            "kind": "control",
+            "label": null,
+            "enabled": true
+        }"#;
+        let edge: CableEdge = serde_json::from_str(legacy_json).expect("deserialize legacy edge");
+        assert!(!edge.bidirectional);
+        assert!(!edge.manual_gate);
     }
 
     #[test]

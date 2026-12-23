@@ -74,6 +74,8 @@ describe('workspace contracts', () => {
               kind: 'control',
               label: 'delegate',
               enabled: true,
+              bidirectional: false,
+              manualGate: true,
             },
           ],
         },

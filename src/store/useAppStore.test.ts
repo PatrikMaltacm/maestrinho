@@ -293,4 +293,104 @@ describe('useAppStore', () => {
     expect(useAppStore.getState().dockedNodeId).toBeNull();
     expect(useAppStore.getState().workspace?.floors[0]?.nodes).toHaveLength(0);
   });
+
+  it('gerencia cabos direcionais, gate manual, trafego e limpeza ao remover no', () => {
+    const ws = makeWorkspace();
+    ws.floors[0]?.nodes.push(
+      {
+        id: 'qa',
+        title: 'QA',
+        kind: 'agent',
+        x: 0,
+        y: 0,
+        width: 300,
+        height: 200,
+        provider: null,
+        contentRef: null,
+        metadata: {},
+      },
+      {
+        id: 'dev',
+        title: 'Dev',
+        kind: 'agent',
+        x: 400,
+        y: 0,
+        width: 300,
+        height: 200,
+        provider: null,
+        contentRef: null,
+        metadata: {},
+      },
+    );
+    useAppStore.setState({
+      workspace: ws,
+      selectedEdgeId: null,
+      edgeTraffic: {},
+    });
+
+    expect(useAppStore.getState().addCableEdge('qa', 'qa').ok).toBe(false);
+    const created = useAppStore.getState().addCableEdge('qa', 'dev');
+    expect(created.ok).toBe(true);
+    const edgeId = created.edge?.id ?? '';
+    expect(useAppStore.getState().addCableEdge('qa', 'dev').ok).toBe(false);
+
+    useAppStore.getState().toggleCableDirection(edgeId);
+    useAppStore.getState().toggleCableManualGate(edgeId);
+    const updatedEdge = useAppStore.getState().workspace?.floors[0]?.edges[0];
+    expect(updatedEdge?.bidirectional).toBe(true);
+    expect(updatedEdge?.manualGate).toBe(true);
+
+    useAppStore.getState().setEdgeTraffic(edgeId, { queued: 2, pulsing: true });
+    expect(useAppStore.getState().edgeTraffic[edgeId]?.queued).toBe(2);
+
+    // Removing connected node removes edge, clears selectedEdgeId and edgeTraffic.
+    useAppStore.getState().removeCanvasNode('dev');
+    expect(useAppStore.getState().workspace?.floors[0]?.edges).toHaveLength(0);
+    expect(useAppStore.getState().selectedEdgeId).toBeNull();
+    expect(useAppStore.getState().edgeTraffic[edgeId]).toBeUndefined();
+  });
+
+  it('reinicia timer em re-pulse e cancela timers antigos ao trocar de Floor', async () => {
+    vi.useFakeTimers();
+    const ws = makeWorkspace();
+    ws.floors.push({
+      id: 'floor-b',
+      name: 'Floor B',
+      kind: 'worktree',
+      workdir: '.worktrees/b',
+      branch: 'feat/b',
+      camera: { x: 0, y: 0, zoom: 1 },
+      nodes: [],
+      edges: [],
+    });
+    mockedSave.mockResolvedValue(undefined);
+    useAppStore.setState({ workspace: ws, edgeTraffic: {} });
+
+    // Re-pulse resets the 1500ms window and pan/zoom debounce must not cancel pulse timer.
+    useAppStore.getState().pulseEdgeTraffic('e1');
+    await vi.advanceTimersByTimeAsync(1000);
+    useAppStore.getState().setActiveFloorCamera({ x: 10, y: 20, zoom: 1.1 });
+    useAppStore.getState().pulseEdgeTraffic('e1');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(useAppStore.getState().edgeTraffic['e1']?.pulsing).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(useAppStore.getState().edgeTraffic['e1']?.pulsing).toBe(false);
+
+    // Camera change mid-pulse must still let pulsing finish after 1500ms.
+    useAppStore.getState().pulseEdgeTraffic('e1');
+    useAppStore.getState().setActiveFloorCamera({ x: 25, y: 30, zoom: 1.2 });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(useAppStore.getState().edgeTraffic['e1']?.pulsing).toBe(false);
+
+    // Switching floor clears old timer so it never shuts off a fresh pulse on the new floor.
+    useAppStore.getState().pulseEdgeTraffic('e1');
+    await vi.advanceTimersByTimeAsync(1000);
+    await useAppStore.getState().selectFloor('floor-b');
+    useAppStore.getState().pulseEdgeTraffic('e1');
+    await vi.advanceTimersByTimeAsync(600);
+    expect(useAppStore.getState().edgeTraffic['e1']?.pulsing).toBe(true);
+    await vi.advanceTimersByTimeAsync(900);
+    expect(useAppStore.getState().edgeTraffic['e1']?.pulsing).toBe(false);
+  });
 });

@@ -96,6 +96,10 @@ pub struct CableEdge {
     pub label: Option<String>,
     #[serde(default = "default_cable_enabled")]
     pub enabled: bool,
+    #[serde(default)]
+    pub bidirectional: bool,
+    #[serde(default)]
+    pub manual_gate: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]

@@ -1,4 +1,9 @@
 import { create } from 'zustand';
+import {
+  buildCableEdgeId,
+  validateCableConnection,
+  type EdgeTraffic,
+} from '../lib/cableGraph';
 import { clampNodeSize } from '../lib/canvasMath';
 import {
   buildFloorId,
@@ -25,6 +30,7 @@ import {
 import { terminalSessions } from '../lib/terminalSessions';
 import {
   createDefaultCamera,
+  type CableEdge,
   type CameraState,
   type CanvasNode,
   type Floor,
@@ -47,6 +53,22 @@ interface PendingSaveTarget {
 
 let pendingSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSaveTarget: PendingSaveTarget | null = null;
+const edgePulseTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearEdgePulseTimer(edgeId: string): void {
+  const timer = edgePulseTimers.get(edgeId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    edgePulseTimers.delete(edgeId);
+  }
+}
+
+export function clearAllEdgePulseTimers(): void {
+  for (const timer of edgePulseTimers.values()) {
+    clearTimeout(timer);
+  }
+  edgePulseTimers.clear();
+}
 
 export function cancelPendingWorkspaceSave(): void {
   if (pendingSaveTimer !== null) {
@@ -67,6 +89,8 @@ interface AppState {
   pendingRemoveFloorId: string | null;
   liftedNodeId: string | null;
   dockedNodeId: string | null;
+  selectedEdgeId: string | null;
+  edgeTraffic: Record<string, EdgeTraffic>;
   providers: ProviderInfo[];
   providersLoading: boolean;
 
@@ -87,6 +111,17 @@ interface AppState {
   moveCanvasNode: (nodeId: string, x: number, y: number) => void;
   resizeCanvasNode: (nodeId: string, width: number, height: number) => void;
   removeCanvasNode: (nodeId: string) => void;
+  addCableEdge: (
+    sourceNodeId: string,
+    targetNodeId: string,
+    options?: Partial<Pick<CableEdge, 'kind' | 'label' | 'bidirectional' | 'manualGate'>>,
+  ) => { ok: boolean; error?: string; edge?: CableEdge };
+  removeCableEdge: (edgeId: string) => void;
+  toggleCableDirection: (edgeId: string) => void;
+  toggleCableManualGate: (edgeId: string) => void;
+  setSelectedEdge: (edgeId: string | null) => void;
+  setEdgeTraffic: (edgeId: string, traffic: EdgeTraffic) => void;
+  pulseEdgeTraffic: (edgeId: string) => void;
   setLiftedNode: (nodeId: string | null) => void;
   setDockedNode: (nodeId: string | null) => void;
   toggleLiftNode: (nodeId: string) => void;
@@ -158,6 +193,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   pendingRemoveFloorId: null,
   liftedNodeId: null,
   dockedNodeId: null,
+  selectedEdgeId: null,
+  edgeTraffic: {},
   providers: [],
   providersLoading: false,
 
@@ -188,6 +225,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (previous && previous.id !== workspace.id) {
         terminalSessions.destroyAll();
       }
+      clearAllEdgePulseTimers();
       const worktrees = await safeListWorktrees(workspace.projectRoot);
       set({
         workspace,
@@ -197,6 +235,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         pendingRemoveFloorId: null,
         liftedNodeId: null,
         dockedNodeId: null,
+        selectedEdgeId: null,
+        edgeTraffic: {},
       });
       void get().refreshProviders();
     } catch (err) {
@@ -260,6 +300,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     cancelPendingWorkspaceSave();
+    clearAllEdgePulseTimers();
     const updated: Workspace = {
       ...workspace,
       activeFloorId: floorId,
@@ -270,6 +311,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       error: null,
       liftedNodeId: null,
       dockedNodeId: null,
+      selectedEdgeId: null,
+      edgeTraffic: {},
     });
 
     try {
@@ -377,22 +420,236 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     terminalSessions.destroySession(nodeId);
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    const removedEdgeIds = new Set(
+      (activeFloor?.edges ?? [])
+        .filter(
+          (edge) =>
+            edge.sourceNodeId === nodeId || edge.targetNodeId === nodeId,
+        )
+        .map((edge) => edge.id),
+    );
     const updated = mapActiveFloor(workspace, (floor) => ({
       ...floor,
       nodes: floor.nodes.filter((node) => node.id !== nodeId),
-      edges: floor.edges.filter(
-        (edge) => edge.sourceNodeId !== nodeId && edge.targetNodeId !== nodeId,
-      ),
+      edges: floor.edges.filter((edge) => !removedEdgeIds.has(edge.id)),
     }));
-    set((state) => ({
-      workspace: updated,
-      liftedNodeId: state.liftedNodeId === nodeId ? null : state.liftedNodeId,
-      dockedNodeId: state.dockedNodeId === nodeId ? null : state.dockedNodeId,
-    }));
+    set((state) => {
+      const nextTraffic = { ...state.edgeTraffic };
+      for (const edgeId of removedEdgeIds) {
+        clearEdgePulseTimer(edgeId);
+        delete nextTraffic[edgeId];
+      }
+      return {
+        workspace: updated,
+        liftedNodeId: state.liftedNodeId === nodeId ? null : state.liftedNodeId,
+        dockedNodeId: state.dockedNodeId === nodeId ? null : state.dockedNodeId,
+        selectedEdgeId:
+          state.selectedEdgeId && removedEdgeIds.has(state.selectedEdgeId)
+            ? null
+            : state.selectedEdgeId,
+        edgeTraffic: nextTraffic,
+      };
+    });
     scheduleDebouncedSave(get, {
       workspaceId: updated.id,
       projectRoot: updated.projectRoot,
     });
+  },
+
+  addCableEdge: (sourceNodeId, targetNodeId, options) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return { ok: false, error: 'Nenhum workspace aberto.' };
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    if (!activeFloor) {
+      return { ok: false, error: 'Floor ativo não encontrado.' };
+    }
+
+    const validation = validateCableConnection(
+      activeFloor.nodes,
+      activeFloor.edges,
+      sourceNodeId,
+      targetNodeId,
+    );
+    if (!validation.valid) {
+      set({ error: validation.reason });
+      return { ok: false, error: validation.reason };
+    }
+
+    const edge: CableEdge = {
+      id: buildCableEdgeId(
+        sourceNodeId,
+        targetNodeId,
+        activeFloor.edges.map((e) => e.id),
+      ),
+      sourceNodeId,
+      targetNodeId,
+      kind: options?.kind ?? 'control',
+      label: options?.label ?? null,
+      enabled: true,
+      bidirectional: options?.bidirectional ?? false,
+      manualGate: options?.manualGate ?? false,
+    };
+
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      edges: [...floor.edges, edge],
+    }));
+    set({ workspace: updated, selectedEdgeId: edge.id, error: null });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+    return { ok: true, edge };
+  },
+
+  removeCableEdge: (edgeId) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      edges: floor.edges.filter((edge) => edge.id !== edgeId),
+    }));
+    clearEdgePulseTimer(edgeId);
+    set((state) => {
+      const nextTraffic = { ...state.edgeTraffic };
+      delete nextTraffic[edgeId];
+      return {
+        workspace: updated,
+        selectedEdgeId:
+          state.selectedEdgeId === edgeId ? null : state.selectedEdgeId,
+        edgeTraffic: nextTraffic,
+      };
+    });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  toggleCableDirection: (edgeId) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    const target = activeFloor?.edges.find((edge) => edge.id === edgeId);
+    if (!activeFloor || !target) {
+      return;
+    }
+    if (!target.bidirectional) {
+      const reverseExists = activeFloor.edges.some(
+        (edge) =>
+          edge.id !== edgeId &&
+          edge.sourceNodeId === target.targetNodeId &&
+          edge.targetNodeId === target.sourceNodeId,
+      );
+      if (reverseExists) {
+        set({
+          error:
+            'Já existe um cabo na direção inversa; remova-o antes de ativar modo bidirecional.',
+        });
+        return;
+      }
+    }
+
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      edges: floor.edges.map((edge) =>
+        edge.id === edgeId
+          ? { ...edge, bidirectional: !edge.bidirectional }
+          : edge,
+      ),
+    }));
+    set({ workspace: updated, error: null });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  toggleCableManualGate: (edgeId) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      edges: floor.edges.map((edge) =>
+        edge.id === edgeId ? { ...edge, manualGate: !edge.manualGate } : edge,
+      ),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  setSelectedEdge: (edgeId) => set({ selectedEdgeId: edgeId }),
+
+  setEdgeTraffic: (edgeId, traffic) =>
+    set((state) => ({
+      edgeTraffic: {
+        ...state.edgeTraffic,
+        [edgeId]: traffic,
+      },
+    })),
+
+  pulseEdgeTraffic: (edgeId) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const originWorkspaceId = workspace.id;
+    const originFloorId = workspace.activeFloorId;
+
+    clearEdgePulseTimer(edgeId);
+    set((state) => ({
+      edgeTraffic: {
+        ...state.edgeTraffic,
+        [edgeId]: {
+          queued: state.edgeTraffic[edgeId]?.queued ?? 0,
+          pulsing: true,
+        },
+      },
+    }));
+
+    const timer = setTimeout(() => {
+      edgePulseTimers.delete(edgeId);
+      const latestWs = get().workspace;
+      if (
+        !latestWs ||
+        latestWs.id !== originWorkspaceId ||
+        latestWs.activeFloorId !== originFloorId
+      ) {
+        return;
+      }
+      const current = get().edgeTraffic[edgeId];
+      if (!current?.pulsing) {
+        return;
+      }
+      set((state) => ({
+        edgeTraffic: {
+          ...state.edgeTraffic,
+          [edgeId]: {
+            queued: state.edgeTraffic[edgeId]?.queued ?? 0,
+            pulsing: false,
+          },
+        },
+      }));
+    }, 1500);
+    edgePulseTimers.set(edgeId, timer);
   },
 
   setLiftedNode: (nodeId) =>
@@ -552,8 +809,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const clearingFocus =
       workspace.activeFloorId === target.id
-        ? { liftedNodeId: null, dockedNodeId: null }
+        ? {
+            liftedNodeId: null,
+            dockedNodeId: null,
+            selectedEdgeId: null,
+            edgeTraffic: {},
+          }
         : {};
+    if (workspace.activeFloorId === target.id) {
+      clearAllEdgePulseTimers();
+    }
 
     try {
       await saveWorkspace(updated.projectRoot, updated);
