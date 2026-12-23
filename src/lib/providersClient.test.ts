@@ -72,6 +72,7 @@ describe('providersClient', () => {
 
     expect(toPtySpawnRequest(spec, 'floor-ground', { cols: 100, rows: 30 })).toEqual({
       id: null,
+      nodeId: null,
       floorId: 'floor-ground',
       command: spec.command,
       args: ['--model', 'gemini-2.5-pro'],

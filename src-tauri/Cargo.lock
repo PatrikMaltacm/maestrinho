@@ -1674,6 +1674,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "maestrinho"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.4",
  "notify",
  "portable-pty",
  "serde",
@@ -1683,6 +1684,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-fs",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

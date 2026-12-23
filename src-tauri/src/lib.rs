@@ -1,3 +1,4 @@
+pub mod broker;
 pub mod commands;
 pub mod contracts;
 pub mod floors;
@@ -6,7 +7,7 @@ pub mod persistence;
 pub mod providers;
 pub mod pty;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tauri::Manager;
 
@@ -19,11 +20,20 @@ fn health_check() -> &'static str {
 pub fn run() {
     let pty_manager = Arc::new(pty::PtyManager::default());
     let note_watcher_manager = Arc::new(notes::NoteWatcherManager::default());
+    let message_broker = Arc::new(broker::MessageBroker::default());
+    let exit_broker = Arc::clone(&message_broker);
+    pty_manager.set_on_session_exit(Arc::new(move |session_id| {
+        exit_broker.revoke_by_session(session_id);
+    }));
+    let broker_server = broker::transport::BrokerServer::start(Arc::clone(&message_broker)).ok();
+    let broker_server_state = Arc::new(Mutex::new(broker_server));
+
     let floor_cleanup = Arc::new(floors::CompositeFloorCleanup::new(vec![
         Arc::new(floors::PtyFloorCleanup::new(Arc::clone(&pty_manager))),
         Arc::new(notes::NotesFloorCleanup::new(Arc::clone(
             &note_watcher_manager,
         ))),
+        Arc::new(broker::BrokerFloorCleanup::new(Arc::clone(&message_broker))),
     ]));
     let floor_manager = Arc::new(floors::FloorManager::new(
         Arc::new(floors::SystemGitRunner::default()),
@@ -36,6 +46,8 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .manage(pty_manager)
         .manage(note_watcher_manager)
+        .manage(message_broker)
+        .manage(broker_server_state)
         .manage(floor_manager)
         .manage(provider_registry)
         .invoke_handler(tauri::generate_handler![
@@ -59,13 +71,28 @@ pub fn run() {
             commands::note_write,
             commands::note_create,
             commands::note_watch,
-            commands::note_unwatch
+            commands::note_unwatch,
+            commands::broker_sync_topology,
+            commands::broker_snapshot,
+            commands::broker_set_paused,
+            commands::broker_approve_message,
+            commands::broker_reject_message,
+            commands::broker_info
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
+            let server_state = app_handle
+                .state::<Arc<Mutex<Option<broker::transport::BrokerServer>>>>();
+            let server = server_state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some(mut srv) = server {
+                srv.stop();
+            }
             let note_watchers = app_handle.state::<Arc<notes::NoteWatcherManager>>();
             note_watchers.unwatch_all();
             let manager = app_handle.state::<Arc<pty::PtyManager>>();

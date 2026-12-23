@@ -155,10 +155,13 @@ impl PtySession {
     }
 }
 
+pub type SessionExitCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub struct PtyManager {
     backend: Arc<dyn ExecutionBackend>,
     batch_config: BatchConfig,
     sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
+    on_session_exit: Arc<Mutex<Option<SessionExitCallback>>>,
 }
 
 impl Default for PtyManager {
@@ -173,6 +176,25 @@ impl PtyManager {
             backend,
             batch_config,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            on_session_exit: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn set_on_session_exit(&self, callback: SessionExitCallback) {
+        *self
+            .on_session_exit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(callback);
+    }
+
+    fn emit_session_exit(&self, session_id: &str) {
+        let cb = self
+            .on_session_exit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(callback) = cb {
+            callback(session_id);
         }
     }
 
@@ -300,6 +322,7 @@ impl PtyManager {
         let session_weak = Arc::downgrade(&session);
         let batcher_control = Arc::clone(&control);
         let batcher_session_id = session_id.clone();
+        let batcher_on_exit = Arc::clone(&self.on_session_exit);
         if let Err(err) = thread::Builder::new()
             .name(format!("pty-batcher-{session_id}"))
             .spawn(move || {
@@ -328,6 +351,15 @@ impl PtyManager {
                     }
                     batcher_control.close_master();
                     remove_weak_if_same(&weak_sessions, &batcher_session_id, &session_weak);
+                }
+
+                // Always revoke bound broker tokens on exit (even if UI sink closed).
+                let cb = batcher_on_exit
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                if let Some(callback) = cb {
+                    callback(&batcher_session_id);
                 }
             })
         {
@@ -406,6 +438,7 @@ impl PtyManager {
         }
         .ok_or_else(|| PtyError::NotFound(session_id.to_string()))?;
 
+        self.emit_session_exit(session_id);
         session.shutdown()
     }
 
@@ -429,6 +462,7 @@ impl PtyManager {
         let count = to_kill.len();
         let mut first_err = None;
         for session in to_kill {
+            self.emit_session_exit(&session.id);
             if let Err(err) = session.shutdown() {
                 if first_err.is_none() {
                     first_err = Some(err);
@@ -455,6 +489,7 @@ impl PtyManager {
         let count = to_kill.len();
         let mut first_err = None;
         for session in to_kill {
+            self.emit_session_exit(&session.id);
             if let Err(err) = session.shutdown() {
                 if first_err.is_none() {
                     first_err = Some(err);
@@ -688,6 +723,7 @@ mod tests {
             manager.spawn(
                 PtySpawnRequest {
                     id: Some("bad-cwd".to_string()),
+                    node_id: None,
                     floor_id: "floor-1".to_string(),
                     command: None,
                     args: Vec::new(),
@@ -723,6 +759,7 @@ mod tests {
             manager.spawn(
                 PtySpawnRequest {
                     id: Some("zero-size".to_string()),
+                    node_id: None,
                     floor_id: "floor-1".to_string(),
                     command: None,
                     args: Vec::new(),
@@ -757,6 +794,7 @@ mod tests {
             .spawn(
                 PtySpawnRequest {
                     id: Some("win-shell".to_string()),
+                    node_id: None,
                     floor_id: "floor-ground".to_string(),
                     command: Some("cmd.exe".to_string()),
                     args: Vec::new(),
@@ -815,6 +853,14 @@ mod tests {
     fn windows_pty_natural_exit_emits_exit_frame_and_cleans_registry() {
         let cwd = make_temp_cwd("natural-exit");
         let manager = PtyManager::default();
+        let exited_ids: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let exited_ref = Arc::clone(&exited_ids);
+        manager.set_on_session_exit(Arc::new(move |id| {
+            exited_ref
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(id.to_string());
+        }));
         let _guard = CleanupGuard {
             manager: &manager,
             dir: Some(cwd.clone()),
@@ -825,6 +871,7 @@ mod tests {
             .spawn(
                 PtySpawnRequest {
                     id: Some("win-oneshot".to_string()),
+                    node_id: None,
                     floor_id: "floor-ground".to_string(),
                     command: Some("cmd.exe".to_string()),
                     args: vec!["/C".to_string(), "echo DONE_ONESHOT".to_string()],
@@ -851,12 +898,22 @@ mod tests {
             .expect("expected exit frame after natural exit");
         assert_eq!(exit.exit_code, Some(0));
 
-        // Give the batcher thread a moment to drop the finished entry from the registry.
+        // Give the batcher thread a moment to drop the finished entry and invoke on_session_exit.
         let deadline = Instant::now() + Duration::from_secs(2);
-        while manager.active_count() > 0 && Instant::now() < deadline {
+        while (manager.active_count() > 0
+            || !exited_ids
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(&"win-oneshot".to_string()))
+            && Instant::now() < deadline
+        {
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(manager.active_count(), 0);
+        assert!(exited_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&"win-oneshot".to_string()));
     }
 
     #[cfg(windows)]
@@ -875,6 +932,7 @@ mod tests {
                 .spawn(
                     PtySpawnRequest {
                         id: Some(id.to_string()),
+                        node_id: None,
                         floor_id: floor.to_string(),
                         command: Some("cmd.exe".to_string()),
                         args: Vec::new(),

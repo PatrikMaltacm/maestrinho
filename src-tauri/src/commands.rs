@@ -1,8 +1,14 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, State};
 
+use crate::broker::protocol::{BrokerError, MessageEnvelope, PauseScope};
+use crate::broker::store::BrokerSnapshot;
+use crate::broker::{
+    BrokerInfo, FloorTopology, MessageBroker, ENV_IPC_ADDR, ENV_NODE_ID, ENV_TOKEN,
+};
 use crate::contracts::{Workspace, WorkspaceError};
 use crate::floors::{
     FloorCreateRequest, FloorCreateResult, FloorError, FloorManager, FloorPruneResult,
@@ -32,13 +38,48 @@ pub fn workspace_save(project_root: String, workspace: Workspace) -> Result<(), 
     persistence::workspace_save(&project_root, &workspace)
 }
 
+pub fn sanitize_broker_env(env: &mut BTreeMap<String, String>) {
+    env.retain(|key, _| {
+        !key.eq_ignore_ascii_case(ENV_NODE_ID)
+            && !key.eq_ignore_ascii_case(ENV_IPC_ADDR)
+            && !key.eq_ignore_ascii_case(ENV_TOKEN)
+    });
+}
+
 #[tauri::command]
 pub fn pty_spawn(
-    request: PtySpawnRequest,
+    mut request: PtySpawnRequest,
     on_output: Channel<InvokeResponseBody>,
     manager: State<'_, Arc<PtyManager>>,
+    broker: State<'_, Arc<MessageBroker>>,
 ) -> Result<PtySpawnResponse, PtyError> {
-    manager.spawn(request, Arc::new(on_output))
+    // Always strip caller-supplied MAESTRINHO_* vars case-insensitively (even when node_id is None).
+    sanitize_broker_env(&mut request.env);
+
+    let bound_node_id = request.node_id.clone();
+    if let Some(ref node_id) = bound_node_id {
+        let injected = broker
+            .env_for_node(node_id, &request.floor_id)
+            .map_err(|err| PtyError::SpawnFailed(err.to_string()))?;
+        for (key, value) in injected {
+            request.env.insert(key, value);
+        }
+    }
+
+    match manager.spawn(request, Arc::new(on_output)) {
+        Ok(response) => {
+            if let Some(node_id) = bound_node_id {
+                broker.bind_session_node(&response.id, &node_id);
+            }
+            Ok(response)
+        }
+        Err(err) => {
+            if let Some(node_id) = bound_node_id {
+                broker.revoke_node_token(&node_id);
+            }
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -61,7 +102,12 @@ pub fn pty_resize(
 }
 
 #[tauri::command]
-pub fn pty_kill(id: String, manager: State<'_, Arc<PtyManager>>) -> Result<(), PtyError> {
+pub fn pty_kill(
+    id: String,
+    manager: State<'_, Arc<PtyManager>>,
+    broker: State<'_, Arc<MessageBroker>>,
+) -> Result<(), PtyError> {
+    broker.revoke_by_session(&id);
     manager.kill(&id)
 }
 
@@ -199,4 +245,66 @@ pub fn note_unwatch(
 ) -> Result<(), NoteError> {
     watcher.unwatch(&watch_id);
     Ok(())
+}
+
+#[tauri::command]
+pub fn broker_sync_topology(
+    topology: FloorTopology,
+    broker: State<'_, Arc<MessageBroker>>,
+) -> Result<(), BrokerError> {
+    broker.sync_topology(topology)
+}
+
+#[tauri::command]
+pub fn broker_snapshot(broker: State<'_, Arc<MessageBroker>>) -> BrokerSnapshot {
+    broker.snapshot()
+}
+
+#[tauri::command]
+pub fn broker_set_paused(
+    scope: PauseScope,
+    paused: bool,
+    broker: State<'_, Arc<MessageBroker>>,
+) -> Result<BrokerSnapshot, BrokerError> {
+    broker.set_paused(scope, paused)
+}
+
+#[tauri::command]
+pub fn broker_approve_message(
+    message_id: String,
+    broker: State<'_, Arc<MessageBroker>>,
+) -> Result<MessageEnvelope, BrokerError> {
+    broker.approve_message(&message_id)
+}
+
+#[tauri::command]
+pub fn broker_reject_message(
+    message_id: String,
+    broker: State<'_, Arc<MessageBroker>>,
+) -> Result<MessageEnvelope, BrokerError> {
+    broker.reject_message(&message_id)
+}
+
+#[tauri::command]
+pub fn broker_info(broker: State<'_, Arc<MessageBroker>>) -> BrokerInfo {
+    broker.info()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_broker_env_strips_maestrinho_keys_case_insensitively() {
+        let mut env = BTreeMap::new();
+        env.insert("maestrinho_token".to_string(), "spoofed".to_string());
+        env.insert("Maestrinho_Node_Id".to_string(), "qa".to_string());
+        env.insert("MAESTRINHO_IPC_ADDR".to_string(), "evil".to_string());
+        env.insert("PATH".to_string(), "C:\\Windows".to_string());
+
+        sanitize_broker_env(&mut env);
+
+        assert_eq!(env.len(), 1);
+        assert_eq!(env.get("PATH").map(String::as_str), Some("C:\\Windows"));
+    }
 }

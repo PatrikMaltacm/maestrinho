@@ -62,6 +62,7 @@ export function TerminalNode({
     const providerId = providerKind === 'agy' ? 'agy' : 'shell';
     const spec = await resolveProviderLaunch(providerId, floorCwd);
     return toPtySpawnRequest(spec, floor.id, {
+      nodeId: node.id,
       cols: 80,
       rows: 24,
     });
@@ -70,6 +71,7 @@ export function TerminalNode({
   const buildLoginRequest = async () => {
     const spec = await resolveProviderLogin('agy', floorCwd);
     return toPtySpawnRequest(spec, floor.id, {
+      nodeId: node.id,
       cols: 80,
       rows: 24,
     });
