@@ -1,6 +1,9 @@
 pub mod commands;
 pub mod contracts;
 pub mod persistence;
+pub mod pty;
+
+use tauri::Manager;
 
 #[tauri::command]
 fn health_check() -> &'static str {
@@ -9,17 +12,29 @@ fn health_check() -> &'static str {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .manage(pty::PtyManager::default())
         .invoke_handler(tauri::generate_handler![
             health_check,
             commands::workspace_open,
             commands::workspace_load,
-            commands::workspace_save
+            commands::workspace_save,
+            commands::pty_spawn,
+            commands::pty_write,
+            commands::pty_resize,
+            commands::pty_kill
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            let manager = app_handle.state::<pty::PtyManager>();
+            let _ = manager.kill_all();
+        }
+    });
 }
 
 #[cfg(test)]
