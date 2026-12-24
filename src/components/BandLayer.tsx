@@ -237,7 +237,7 @@ function BandItem({
         if (!drag || drag.pointerId !== event.pointerId) {
           return;
         }
-        const safeZoom = zoom > 0 ? zoom : 1;
+        const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
         const dx = (event.clientX - drag.startClientX) / safeZoom;
         const dy = (event.clientY - drag.startClientY) / safeZoom;
         onMoveBand(band.id, drag.originX + dx, drag.originY + dy);
@@ -366,6 +366,7 @@ function BandItem({
           <button
             type="button"
             data-testid={`band-color-btn-${band.id}`}
+            data-band-popover-trigger={band.id}
             aria-label={`Alterar cor do Band ${band.title}`}
             aria-expanded={activePopover === 'color'}
             onPointerDown={(event) => event.stopPropagation()}
@@ -383,6 +384,7 @@ function BandItem({
           <button
             type="button"
             data-testid={`band-members-btn-${band.id}`}
+            data-band-popover-trigger={band.id}
             aria-label={`Gerenciar membros do Band ${band.title}`}
             aria-expanded={activePopover === 'members'}
             onPointerDown={(event) => event.stopPropagation()}
@@ -619,7 +621,7 @@ function BandItem({
           if (!resize || resize.pointerId !== event.pointerId) {
             return;
           }
-          const safeZoom = zoom > 0 ? zoom : 1;
+          const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
           const dw = (event.clientX - resize.startClientX) / safeZoom;
           const dh = (event.clientY - resize.startClientY) / safeZoom;
           onResizeBand(band.id, resize.originW + dw, resize.originH + dh);
@@ -660,22 +662,28 @@ export function BandLayer({
   onRemoveBand,
 }: BandLayerProps) {
   const [activePopover, setActivePopover] = useState<ActivePopover>(null);
+  const effectivePopover =
+    activePopover && bands.some((band) => band.id === activePopover.bandId)
+      ? activePopover
+      : null;
 
   useEffect(() => {
-    if (!activePopover) {
+    if (!effectivePopover) {
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.stopPropagation();
         setActivePopover(null);
       }
     };
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
+      const trigger = target?.closest('[data-band-popover-trigger]');
       if (
         target?.closest('[data-band-popover="true"]') ||
-        target?.closest(`[data-testid="band-color-btn-${activePopover.bandId}"]`) ||
-        target?.closest(`[data-testid="band-members-btn-${activePopover.bandId}"]`)
+        trigger?.getAttribute('data-band-popover-trigger') ===
+          effectivePopover.bandId
       ) {
         return;
       }
@@ -687,7 +695,7 @@ export function BandLayer({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('pointerdown', handlePointerDown);
     };
-  }, [activePopover]);
+  }, [effectivePopover]);
 
   if (bands.length === 0) {
     return null;
@@ -701,6 +709,7 @@ export function BandLayer({
   return (
     <div
       data-testid="band-layer"
+      data-band-popover-open={effectivePopover ? 'true' : undefined}
       className="pointer-events-none absolute top-0 left-0 overflow-visible"
     >
       {bands.map((band) => (
@@ -712,7 +721,7 @@ export function BandLayer({
           nodeById={nodeById}
           zoom={zoom}
           activePopover={
-            activePopover?.bandId === band.id ? activePopover.kind : null
+            effectivePopover?.bandId === band.id ? effectivePopover.kind : null
           }
           onTogglePopover={(kind) =>
             setActivePopover((current) =>
@@ -731,7 +740,12 @@ export function BandLayer({
           onFocusBand={onFocusBand}
           onAssignNode={onAssignNode}
           onRemoveNode={onRemoveNode}
-          onRemoveBand={onRemoveBand}
+          onRemoveBand={(bandId) => {
+            setActivePopover((current) =>
+              current?.bandId === bandId ? null : current,
+            );
+            onRemoveBand(bandId);
+          }}
         />
       ))}
     </div>

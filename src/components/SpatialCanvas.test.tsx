@@ -397,4 +397,18 @@ describe('SpatialCanvas', () => {
       }),
     );
   });
+
+  it('nao fecha Lift nem selecao de cabo no Escape quando popover de Band esta aberto', () => {
+    const onSelectEdge = vi.fn();
+    const { props } = renderCanvas({
+      liftedNodeId: 'n-visible',
+      selectedEdgeId: 'e-1',
+      onSelectEdge,
+      overlayLayer: <div data-band-popover-open="true" />,
+    });
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(props.onSetLiftedNode).not.toHaveBeenCalled();
+    expect(onSelectEdge).not.toHaveBeenCalled();
+  });
 });

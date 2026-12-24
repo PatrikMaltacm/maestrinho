@@ -894,9 +894,10 @@ export const useAppStore = create<AppState>((set, get) => {
 
     const existingBands = getFloorBands(activeFloor);
     const existingBandIds = existingBands.map((b) => b.id);
+    const trimmedId = band.id.trim();
     const bandId =
-      band.id.trim() && !existingBandIds.includes(band.id)
-        ? band.id.trim()
+      trimmedId && !existingBandIds.includes(trimmedId)
+        ? trimmedId
         : buildBandId(existingBandIds);
 
     const floorNodeIds = new Set(activeFloor.nodes.map((node) => node.id));

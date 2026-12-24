@@ -244,7 +244,10 @@ export function SpatialCanvas({
       }
 
       if (event.key === 'Escape') {
-        if (document.querySelector('[data-composer-overlay-open="true"]')) {
+        if (
+          document.querySelector('[data-composer-overlay-open="true"]') ||
+          document.querySelector('[data-band-popover-open="true"]')
+        ) {
           return;
         }
         if (cableDraft) {

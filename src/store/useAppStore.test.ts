@@ -987,6 +987,23 @@ describe('useAppStore', () => {
     expect(afterRemoveBand.bands?.map((b) => b.id)).toEqual(['b1']);
     expect(afterRemoveBand.nodes.map((n) => n.id)).toEqual(['n2', 'n3']);
 
+    // Regressao: ID com whitespace ao redor de ID existente ('  b1  ') nao pode gerar duplicata
+    const dupTrimmed = useAppStore.getState().addBand({
+      id: '  b1  ',
+      title: 'Duplicado Com Espaco',
+      color: 'violet',
+      x: 0,
+      y: 0,
+      width: 300,
+      height: 200,
+      collapsed: false,
+      nodeIds: [],
+    });
+    expect(dupTrimmed.ok).toBe(true);
+    expect(dupTrimmed.band?.id).not.toBe('b1');
+    const ids = useAppStore.getState().workspace!.floors[0]!.bands!.map((b) => b.id);
+    expect(new Set(ids).size).toBe(ids.length);
+
     await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
     expect(mockedSave).toHaveBeenCalledTimes(1);
   });

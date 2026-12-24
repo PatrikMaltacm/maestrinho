@@ -206,4 +206,66 @@ describe('BandLayer', () => {
     );
     expect(screen.queryByTestId('band-resize-band-1')).not.toBeInTheDocument();
   });
+
+  it('lida com band.id contendo aspas/colchetes sem erro de seletor CSS ao clicar fora ou no gatilho', () => {
+    const specialId = 'band-"x"]';
+    const specialBand: Band = { ...baseBands[0]!, id: specialId };
+    const { rerender, props } = renderLayer({ bands: [specialBand] });
+
+    const colorBtn = screen.getByTestId(`band-color-btn-${specialId}`);
+    fireEvent.click(colorBtn);
+    expect(screen.getByTestId(`band-color-popover-${specialId}`)).toBeInTheDocument();
+    expect(screen.getByTestId('band-layer')).toHaveAttribute(
+      'data-band-popover-open',
+      'true',
+    );
+
+    // Clicar no proprio gatilho nao lanca SyntaxError e mantem popover aberto (antes do click toggle)
+    expect(() => fireEvent.pointerDown(colorBtn)).not.toThrow();
+    expect(screen.getByTestId(`band-color-popover-${specialId}`)).toBeInTheDocument();
+
+    // Clicar fora fecha sem lancar DOMException
+    expect(() => fireEvent.pointerDown(document.body)).not.toThrow();
+    expect(
+      screen.queryByTestId(`band-color-popover-${specialId}`),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('band-layer')).not.toHaveAttribute(
+      'data-band-popover-open',
+    );
+
+    // Escape fecha o popover
+    fireEvent.click(screen.getByTestId(`band-members-btn-${specialId}`));
+    expect(screen.getByTestId(`band-members-popover-${specialId}`)).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(
+      screen.queryByTestId(`band-members-popover-${specialId}`),
+    ).not.toBeInTheDocument();
+
+    // Remover band enquanto popover esta aberto encerra overlay limpo
+    fireEvent.click(screen.getByTestId(`band-color-btn-${specialId}`));
+    expect(screen.getByTestId('band-layer')).toHaveAttribute(
+      'data-band-popover-open',
+      'true',
+    );
+    rerender(<BandLayer {...props} bands={[baseBands[1]!]} />);
+    expect(screen.getByTestId('band-layer')).not.toHaveAttribute(
+      'data-band-popover-open',
+    );
+  });
+
+  it('usa fallback de zoom=1 quando zoom e NaN ou <= 0 no arraste e resize', () => {
+    const { props } = renderLayer({ zoom: Number.NaN });
+
+    const header = screen.getByTestId('band-header-band-1');
+    fireEvent.pointerDown(header, { pointerId: 1, button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(header, { pointerId: 1, clientX: 140, clientY: 130 });
+    fireEvent.pointerUp(header, { pointerId: 1 });
+    expect(props.onMoveBand).toHaveBeenLastCalledWith('band-1', 100, 90);
+
+    const resize = screen.getByTestId('band-resize-band-1');
+    fireEvent.pointerDown(resize, { pointerId: 2, button: 0, clientX: 200, clientY: 200 });
+    fireEvent.pointerMove(resize, { pointerId: 2, clientX: 250, clientY: 260 });
+    fireEvent.pointerUp(resize, { pointerId: 2 });
+    expect(props.onResizeBand).toHaveBeenLastCalledWith('band-1', 770, 560);
+  });
 });
