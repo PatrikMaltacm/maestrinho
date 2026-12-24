@@ -133,6 +133,24 @@ pub enum FloorKind {
     Worktree,
 }
 
+pub const BAND_COLOR_PRESETS: &[&str] = &["zinc", "emerald", "sky", "amber", "violet", "rose"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Band {
+    pub id: String,
+    pub title: String,
+    pub color: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub node_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Floor {
@@ -148,6 +166,8 @@ pub struct Floor {
     pub nodes: Vec<CanvasNode>,
     #[serde(default)]
     pub edges: Vec<CableEdge>,
+    #[serde(default)]
+    pub bands: Vec<Band>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -190,6 +210,29 @@ fn validate_relative_ref(reference: &str) -> Result<(), WorkspaceError> {
     }
 
     Ok(())
+}
+
+/// Validates a band color against safe presets or strict `#RRGGBB` hex format.
+pub fn validate_band_color(color: &str) -> Result<(), WorkspaceError> {
+    if color.is_empty() || color.contains('\0') || color.chars().any(|c| c.is_control()) {
+        return Err(WorkspaceError::Validation(
+            "band.color inválido: vazio ou contendo caracteres de controle".to_string(),
+        ));
+    }
+
+    if BAND_COLOR_PRESETS.contains(&color) {
+        return Ok(());
+    }
+
+    if let Some(hex) = color.strip_prefix('#') {
+        if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(());
+        }
+    }
+
+    Err(WorkspaceError::Validation(format!(
+        "band.color inválido: {color}"
+    )))
 }
 
 /// Validates workspace invariants before returning or persisting to disk.
@@ -326,6 +369,64 @@ pub fn validate_workspace(workspace: &Workspace) -> Result<(), WorkspaceError> {
                     "edge {} referencia targetNodeId inexistente: {}",
                     edge.id, edge.target_node_id
                 )));
+            }
+        }
+
+        let mut band_ids = HashSet::with_capacity(floor.bands.len());
+        let mut claimed_node_ids = HashSet::new();
+        for band in &floor.bands {
+            if band.id.trim().is_empty() {
+                return Err(WorkspaceError::Validation(format!(
+                    "band.id vazio no floor {}",
+                    floor.id
+                )));
+            }
+            if !band_ids.insert(band.id.as_str()) {
+                return Err(WorkspaceError::Validation(format!(
+                    "band.id duplicado no floor {}: {}",
+                    floor.id, band.id
+                )));
+            }
+            if band.title.trim().is_empty() || band.title.chars().any(|c| c.is_control()) {
+                return Err(WorkspaceError::Validation(format!(
+                    "band.title inválido no band {}",
+                    band.id
+                )));
+            }
+            if !band.x.is_finite()
+                || !band.y.is_finite()
+                || !band.width.is_finite()
+                || !band.height.is_finite()
+                || band.width <= 0.0
+                || band.height <= 0.0
+            {
+                return Err(WorkspaceError::Validation(format!(
+                    "geometria inválida no band {}",
+                    band.id
+                )));
+            }
+            validate_band_color(&band.color)?;
+
+            let mut local_node_ids = HashSet::with_capacity(band.node_ids.len());
+            for node_id in &band.node_ids {
+                if !node_ids.contains(node_id.as_str()) {
+                    return Err(WorkspaceError::Validation(format!(
+                        "band {} referencia nodeId inexistente: {}",
+                        band.id, node_id
+                    )));
+                }
+                if !local_node_ids.insert(node_id.as_str()) {
+                    return Err(WorkspaceError::Validation(format!(
+                        "band {} contém nodeId duplicado: {}",
+                        band.id, node_id
+                    )));
+                }
+                if !claimed_node_ids.insert(node_id.as_str()) {
+                    return Err(WorkspaceError::Validation(format!(
+                        "nodeId {} pertence a mais de um band no floor {}",
+                        node_id, floor.id
+                    )));
+                }
             }
         }
     }

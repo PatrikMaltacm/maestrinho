@@ -68,6 +68,26 @@ export interface CameraState {
   zoom: number;
 }
 
+export type BandColor =
+  | 'zinc'
+  | 'emerald'
+  | 'sky'
+  | 'amber'
+  | 'violet'
+  | 'rose';
+
+export interface Band {
+  id: string;
+  title: string;
+  color: BandColor | (string & {});
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  collapsed: boolean;
+  nodeIds: string[];
+}
+
 export type FloorKind = 'ground' | 'worktree';
 
 export interface Floor {
@@ -79,6 +99,7 @@ export interface Floor {
   camera: CameraState;
   nodes: CanvasNode[];
   edges: CableEdge[];
+  bands?: Band[];
 }
 
 export interface Workspace {

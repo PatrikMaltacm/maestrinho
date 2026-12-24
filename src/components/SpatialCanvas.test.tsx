@@ -343,4 +343,72 @@ describe('SpatialCanvas', () => {
     expect(onRenameNode).toHaveBeenCalledWith('n-visible', 'QA Terminal');
     expect(props.onToggleLiftNode).not.toHaveBeenCalled();
   });
+
+  it('cria novo Band centralizado englobando apenas nos sem Band cujo centro esta dentro', () => {
+    const onAddBand = vi.fn();
+    const claimedNode: CanvasNode = {
+      id: 'n-claimed',
+      title: 'Ja em Band',
+      kind: 'agent',
+      x: 500,
+      y: 260,
+      width: 200,
+      height: 160,
+      provider: null,
+      contentRef: null,
+      metadata: {},
+    };
+    const freeInside: CanvasNode = {
+      id: 'n-free',
+      title: 'Livre Dentro',
+      kind: 'agent',
+      x: 420,
+      y: 240,
+      width: 200,
+      height: 160,
+      provider: null,
+      contentRef: null,
+      metadata: {},
+    };
+    const floor = createFloor([claimedNode, freeInside, offScreenNode]);
+    floor.bands = [
+      {
+        id: 'band-existing',
+        title: 'Existente',
+        color: 'zinc',
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 100,
+        collapsed: false,
+        nodeIds: ['n-claimed'],
+      },
+    ];
+
+    renderCanvas({ floor, onAddBand });
+    fireEvent.click(screen.getByTestId('add-band-btn'));
+
+    expect(onAddBand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Band 2',
+        color: 'zinc',
+        collapsed: false,
+        nodeIds: ['n-free'],
+      }),
+    );
+  });
+
+  it('nao fecha Lift nem selecao de cabo no Escape quando popover de Band esta aberto', () => {
+    const onSelectEdge = vi.fn();
+    const { props } = renderCanvas({
+      liftedNodeId: 'n-visible',
+      selectedEdgeId: 'e-1',
+      onSelectEdge,
+      overlayLayer: <div data-band-popover-open="true" />,
+    });
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(props.onSetLiftedNode).not.toHaveBeenCalled();
+    expect(onSelectEdge).not.toHaveBeenCalled();
+  });
 });

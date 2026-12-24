@@ -248,3 +248,53 @@ export function RoleIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
     </svg>
   );
 }
+
+export function BandIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <rect x="2" y="2.5" width="12" height="11" rx="1.8" strokeDasharray="2.5 1.8" />
+      <path d="M2 5.8h12" />
+    </svg>
+  );
+}
+
+export function ChevronRightIcon({ className = 'h-3 w-3' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M6.2 4.2L10 8l-3.8 3.8" />
+    </svg>
+  );
+}
+
+export function PaletteIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <circle cx="8" cy="8" r="5.5" />
+      <circle cx="6" cy="6.5" r="0.8" fill="currentColor" stroke="none" />
+      <circle cx="9.8" cy="6.2" r="0.8" fill="currentColor" stroke="none" />
+      <circle cx="10.4" cy="9.4" r="0.8" fill="currentColor" stroke="none" />
+      <circle cx="6.8" cy="10.2" r="0.8" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function MembersIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <circle cx="6" cy="5.5" r="2" />
+      <path d="M2.5 12.6a3.6 3.6 0 0 1 7 0" />
+      <circle cx="11.2" cy="6.2" r="1.5" />
+      <path d="M10.4 10a2.8 2.8 0 0 1 3.1 2.6" />
+    </svg>
+  );
+}
+
+export function TargetIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <circle cx="8" cy="8" r="4.6" />
+      <circle cx="8" cy="8" r="1.3" fill="currentColor" stroke="none" />
+      <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6" />
+    </svg>
+  );
+}

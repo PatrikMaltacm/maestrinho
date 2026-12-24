@@ -16,6 +16,13 @@ import {
   ZOOM_STEP,
   type ViewportSize,
 } from '../lib/canvasMath';
+import {
+  buildBandId,
+  DEFAULT_BAND_HEIGHT,
+  DEFAULT_BAND_WIDTH,
+  findNodesInsideBand,
+  getFloorBands,
+} from '../lib/bandHelpers';
 import type { EdgeTraffic } from '../lib/cableGraph';
 import { resolveFloorCwd } from '../lib/floorHelpers';
 import {
@@ -23,7 +30,7 @@ import {
   type ProviderInfo,
 } from '../lib/providersClient';
 import type { AgentRole } from '../lib/rolesClient';
-import type { CameraState, CanvasNode, Floor } from '../types/workspace';
+import type { Band, CameraState, CanvasNode, Floor } from '../types/workspace';
 import { AgyStatusBadge } from './AgyStatusBadge';
 import { CableLayer, type CableDraft } from './CableLayer';
 import { CanvasMinimap } from './CanvasMinimap';
@@ -35,6 +42,7 @@ import { CreateTerminalModal } from './CreateTerminalModal';
 import { IconTooltip } from './IconTooltip';
 import {
   AgyIcon,
+  BandIcon,
   CloseIcon,
   FitIcon,
   MinusIcon,
@@ -65,6 +73,7 @@ interface SpatialCanvasProps {
   onDismissError: () => void;
   onCameraChange: (camera: CameraState) => void;
   onAddNode: (node: CanvasNode) => void;
+  onAddBand?: (band: Band) => void;
   onCreateNote?: (suggestedNode: CanvasNode) => void;
   onMoveNode: (nodeId: string, x: number, y: number) => void;
   onResizeNode: (nodeId: string, width: number, height: number) => void;
@@ -168,6 +177,7 @@ export function SpatialCanvas({
   onDismissError,
   onCameraChange,
   onAddNode,
+  onAddBand,
   onCreateNote,
   onMoveNode,
   onResizeNode,
@@ -234,7 +244,10 @@ export function SpatialCanvas({
       }
 
       if (event.key === 'Escape') {
-        if (document.querySelector('[data-composer-overlay-open="true"]')) {
+        if (
+          document.querySelector('[data-composer-overlay-open="true"]') ||
+          document.querySelector('[data-band-popover-open="true"]')
+        ) {
           return;
         }
         if (cableDraft) {
@@ -641,6 +654,53 @@ export function SpatialCanvas({
               <NoteIcon className="h-3.5 w-3.5" />
             </button>
           </IconTooltip>
+          {onAddBand && (
+            <IconTooltip label="Novo Band" side="bottom">
+              <button
+                type="button"
+                data-testid="add-band-btn"
+                onClick={() => {
+                  const bands = getFloorBands(floor);
+                  const center = screenToWorld(
+                    { x: viewport.width / 2, y: viewport.height / 2 },
+                    floor.camera,
+                  );
+                  const offset = (bands.length % 5) * 28;
+                  const x = Math.round(center.x - DEFAULT_BAND_WIDTH / 2 + offset);
+                  const y = Math.round(center.y - DEFAULT_BAND_HEIGHT / 2 + offset);
+                  const claimedIds = new Set(
+                    bands.flatMap((band) => band.nodeIds),
+                  );
+                  const enclosed = findNodesInsideBand(
+                    {
+                      x,
+                      y,
+                      width: DEFAULT_BAND_WIDTH,
+                      height: DEFAULT_BAND_HEIGHT,
+                    },
+                    floor.nodes,
+                    claimedIds,
+                  );
+                  onAddBand({
+                    id: buildBandId(bands.map((band) => band.id)),
+                    title: `Band ${bands.length + 1}`,
+                    color: 'zinc',
+                    x,
+                    y,
+                    width: DEFAULT_BAND_WIDTH,
+                    height: DEFAULT_BAND_HEIGHT,
+                    collapsed: false,
+                    nodeIds: enclosed.map((node) => node.id),
+                  });
+                }}
+                aria-label="Novo Band"
+                title="Novo Band"
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/[0.08] hover:text-zinc-50 focus:outline-none focus:ring-1 focus:ring-white/20"
+              >
+                <BandIcon className="h-3.5 w-3.5" />
+              </button>
+            </IconTooltip>
+          )}
           {onOpenRoles && (
             <IconTooltip label="Roles & Instruções" side="bottom">
               <button
