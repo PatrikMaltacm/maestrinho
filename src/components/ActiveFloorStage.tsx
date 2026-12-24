@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BandLayer } from './BandLayer';
+import { FileTreeDrawer } from './FileTreeDrawer';
 import { MarkdownNoteNode } from './MarkdownNoteNode';
 import { PromptComposer } from './PromptComposer';
 import { RolesModal } from './RolesModal';
@@ -81,6 +82,7 @@ export function ActiveFloorStage({
   const floorRoot = resolveFloorCwd(projectRoot, floor.workdir);
   const [roles, setRoles] = useState<AgentRole[]>([]);
   const [rolesModalOpen, setRolesModalOpen] = useState(false);
+  const [fileTreeOpen, setFileTreeOpen] = useState(false);
   const activeProjectRootRef = useRef(projectRoot);
   const rolesReqSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -218,20 +220,30 @@ export function ActiveFloorStage({
   );
 
   return (
-    <>
-      <SpatialCanvas
-        projectRoot={projectRoot}
-        floor={floor}
-        error={error}
-        liftedNodeId={liftedNodeId}
-        dockedNodeId={dockedNodeId}
-        selectedEdgeId={selectedEdgeId}
-        edgeTraffic={edgeTraffic}
-        providers={providers}
-        providersLoading={providersLoading}
-        roles={roles}
-        onRefreshProviders={() => void refreshProviders()}
-        onOpenRoles={() => setRolesModalOpen(true)}
+    <div className="flex min-w-0 flex-1 overflow-hidden">
+      {fileTreeOpen && (
+        <FileTreeDrawer
+          floorId={floor.id}
+          floorRoot={floorRoot}
+          onClose={() => setFileTreeOpen(false)}
+        />
+      )}
+      <div className="flex min-w-0 flex-1 overflow-hidden">
+        <SpatialCanvas
+          projectRoot={projectRoot}
+          floor={floor}
+          error={error}
+          liftedNodeId={liftedNodeId}
+          dockedNodeId={dockedNodeId}
+          selectedEdgeId={selectedEdgeId}
+          edgeTraffic={edgeTraffic}
+          providers={providers}
+          providersLoading={providersLoading}
+          roles={roles}
+          onRefreshProviders={() => void refreshProviders()}
+          onOpenRoles={() => setRolesModalOpen(true)}
+          fileTreeOpen={fileTreeOpen}
+          onToggleFileTree={() => setFileTreeOpen((prev) => !prev)}
         overlayLayer={
           <BandLayer
             bands={getFloorBands(floor)}
@@ -314,7 +326,8 @@ export function ActiveFloorStage({
       onSetLiftedNode={setLiftedNode}
       onSetDockedNode={setDockedNode}
       onToggleLiftNode={toggleLiftNode}
-    />
+        />
+      </div>
       {rolesModalOpen && (
         <RolesModal
           key={`${projectRoot}:${floorRoot}`}
@@ -325,6 +338,6 @@ export function ActiveFloorStage({
           onClose={() => setRolesModalOpen(false)}
         />
       )}
-    </>
+    </div>
   );
 }

@@ -11,6 +11,10 @@ use crate::broker::{
     BrokerInfo, FloorTopology, MessageBroker, ENV_IPC_ADDR, ENV_NODE_ID, ENV_NODE_NAME, ENV_TOKEN,
 };
 use crate::contracts::{Workspace, WorkspaceError};
+use crate::filetree::watcher::TauriFileTreeEventSink;
+use crate::filetree::{
+    self, FilePreview, FileTreeEntry, FileTreeError, FileTreeWatcherManager,
+};
 use crate::floors::{
     FloorCreateRequest, FloorCreateResult, FloorDiffRequest, FloorDiffSummary, FloorError,
     FloorManager, FloorMergeRequest, FloorMergeResult, FloorOpenPrRequest, FloorOpenPrResult,
@@ -475,6 +479,56 @@ pub fn note_unwatch(
     watch_id: String,
     watcher: State<'_, Arc<NoteWatcherManager>>,
 ) -> Result<(), NoteError> {
+    watcher.unwatch(&watch_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn filetree_list_dir(
+    floor_root: String,
+    relative_path: Option<String>,
+    show_hidden: Option<bool>,
+) -> Result<Vec<FileTreeEntry>, FileTreeError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        filetree::filetree_list_dir(&floor_root, relative_path.as_deref(), show_hidden)
+    })
+    .await
+    .map_err(|err| FileTreeError::Io(format!("falha ao listar diretório: {err}")))?
+}
+
+#[tauri::command]
+pub async fn filetree_read_preview(
+    floor_root: String,
+    relative_path: String,
+) -> Result<FilePreview, FileTreeError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        filetree::filetree_read_preview(&floor_root, &relative_path)
+    })
+    .await
+    .map_err(|err| FileTreeError::Io(format!("falha ao ler preview: {err}")))?
+}
+
+#[tauri::command]
+pub fn filetree_watch(
+    watch_id: String,
+    floor_id: String,
+    floor_root: String,
+    app: AppHandle,
+    watcher: State<'_, Arc<FileTreeWatcherManager>>,
+) -> Result<(), FileTreeError> {
+    watcher.watch(
+        watch_id,
+        floor_id,
+        &floor_root,
+        Arc::new(TauriFileTreeEventSink::new(app)),
+    )
+}
+
+#[tauri::command]
+pub fn filetree_unwatch(
+    watch_id: String,
+    watcher: State<'_, Arc<FileTreeWatcherManager>>,
+) -> Result<(), FileTreeError> {
     watcher.unwatch(&watch_id);
     Ok(())
 }
