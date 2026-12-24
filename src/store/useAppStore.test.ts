@@ -867,4 +867,127 @@ describe('useAppStore', () => {
     });
     expect(useAppStore.getState().workspace?.floors[0]?.nodes[0]?.roleId).toBeNull();
   });
+
+  it('gerencia Bands: criar, mover nos juntos, exclusividade, fit, colapsar e limpar ao remover no', async () => {
+    vi.useFakeTimers();
+    const ws = makeWorkspace();
+    ws.floors[0]!.nodes = [
+      {
+        id: 'n1',
+        title: 'Dev',
+        kind: 'agent',
+        x: 100,
+        y: 120,
+        width: 300,
+        height: 200,
+        provider: null,
+        contentRef: null,
+        metadata: {},
+      },
+      {
+        id: 'n2',
+        title: 'QA',
+        kind: 'agent',
+        x: 450,
+        y: 120,
+        width: 300,
+        height: 200,
+        provider: null,
+        contentRef: null,
+        metadata: {},
+      },
+      {
+        id: 'n3',
+        title: 'Solto',
+        kind: 'note',
+        x: 900,
+        y: 400,
+        width: 200,
+        height: 150,
+        provider: null,
+        contentRef: null,
+        metadata: {},
+      },
+    ];
+    useAppStore.setState({ workspace: ws });
+    mockedSave.mockResolvedValue(undefined);
+
+    const added1 = useAppStore.getState().addBand({
+      id: 'b1',
+      title: 'Squad Core',
+      color: 'emerald',
+      x: 50,
+      y: 50,
+      width: 750,
+      height: 360,
+      collapsed: false,
+      nodeIds: ['n1', 'n-inexistente', 'n1'],
+    });
+    expect(added1.ok).toBe(true);
+    expect(added1.band?.nodeIds).toEqual(['n1']);
+
+    // Adicionar segundo band com n1 deve mover n1 para b2 (exclusividade)
+    const added2 = useAppStore.getState().addBand({
+      id: 'b2',
+      title: 'Squad QA',
+      color: 'sky',
+      x: 400,
+      y: 60,
+      width: 400,
+      height: 340,
+      collapsed: false,
+      nodeIds: ['n1', 'n2'],
+    });
+    expect(added2.ok).toBe(true);
+    expect(useAppStore.getState().workspace?.floors[0]?.bands?.[0]?.nodeIds).toEqual([]);
+    expect(useAppStore.getState().workspace?.floors[0]?.bands?.[1]?.nodeIds).toEqual([
+      'n1',
+      'n2',
+    ]);
+
+    // Voltar n1 para b1 via assignNodeToBand
+    useAppStore.getState().assignNodeToBand('b1', 'n1');
+    expect(useAppStore.getState().workspace?.floors[0]?.bands?.[0]?.nodeIds).toEqual(['n1']);
+    expect(useAppStore.getState().workspace?.floors[0]?.bands?.[1]?.nodeIds).toEqual(['n2']);
+
+    // moveBand move o Band E todos os nos membros atomicamente (n2 e n3 nao mexem)
+    useAppStore.getState().moveBand('b1', 150, 100);
+    const afterMove = useAppStore.getState().workspace!.floors[0]!;
+    expect(afterMove.bands?.[0]).toMatchObject({ id: 'b1', x: 150, y: 100 });
+    expect(afterMove.nodes.find((n) => n.id === 'n1')).toMatchObject({ x: 200, y: 170 });
+    expect(afterMove.nodes.find((n) => n.id === 'n2')).toMatchObject({ x: 450, y: 120 });
+    expect(afterMove.nodes.find((n) => n.id === 'n3')).toMatchObject({ x: 900, y: 400 });
+
+    // renameBand, setBandColor, resizeBand, toggleBandCollapsed, fitBandToNodes
+    expect(useAppStore.getState().renameBand('b1', '   ').ok).toBe(false);
+    expect(useAppStore.getState().renameBand('b1', 'Backend').ok).toBe(true);
+    expect(useAppStore.getState().setBandColor('b1', 'red;evil').ok).toBe(false);
+    expect(useAppStore.getState().setBandColor('b1', 'amber').ok).toBe(true);
+    useAppStore.getState().resizeBand('b1', 100, 80);
+    useAppStore.getState().toggleBandCollapsed('b1');
+    let b1 = useAppStore.getState().workspace!.floors[0]!.bands![0]!;
+    expect(b1.title).toBe('Backend');
+    expect(b1.color).toBe('amber');
+    expect(b1.width).toBe(220);
+    expect(b1.height).toBe(140);
+    expect(b1.collapsed).toBe(true);
+    expect(b1.nodeIds).toEqual(['n1']);
+
+    useAppStore.getState().fitBandToNodes('b1');
+    b1 = useAppStore.getState().workspace!.floors[0]!.bands![0]!;
+    expect(b1).toMatchObject({ x: 168, y: 114, width: 364, height: 288 });
+
+    // removeCanvasNode limpa nodeIds dos Bands
+    useAppStore.getState().removeCanvasNode('n1');
+    expect(useAppStore.getState().workspace?.floors[0]?.bands?.[0]?.nodeIds).toEqual([]);
+
+    // removeBand preserva nos do canvas
+    useAppStore.getState().removeBand('b2');
+    const afterRemoveBand = useAppStore.getState().workspace!.floors[0]!;
+    expect(afterRemoveBand.bands?.map((b) => b.id)).toEqual(['b1']);
+    expect(afterRemoveBand.nodes.map((n) => n.id)).toEqual(['n2', 'n3']);
+
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
+    expect(mockedSave).toHaveBeenCalledTimes(1);
+  });
 });

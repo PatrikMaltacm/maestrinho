@@ -1,5 +1,13 @@
 import { create } from 'zustand';
 import {
+  buildBandId,
+  clampBandSize,
+  computeBandBoundsFromNodes,
+  getFloorBands,
+  isValidBandColor,
+  validateBandTitle,
+} from '../lib/bandHelpers';
+import {
   approveBrokerMessage,
   getBrokerSnapshot,
   rejectBrokerMessage,
@@ -46,6 +54,7 @@ import {
 import { terminalSessions } from '../lib/terminalSessions';
 import {
   createDefaultCamera,
+  type Band,
   type CableEdge,
   type CameraState,
   type CanvasNode,
@@ -154,6 +163,22 @@ interface AppState {
   moveCanvasNode: (nodeId: string, x: number, y: number) => void;
   resizeCanvasNode: (nodeId: string, width: number, height: number) => void;
   removeCanvasNode: (nodeId: string) => void;
+  addBand: (band: Band) => { ok: boolean; error?: string; band?: Band };
+  renameBand: (
+    bandId: string,
+    title: string,
+  ) => { ok: boolean; error?: string };
+  setBandColor: (
+    bandId: string,
+    color: string,
+  ) => { ok: boolean; error?: string };
+  moveBand: (bandId: string, x: number, y: number) => void;
+  resizeBand: (bandId: string, width: number, height: number) => void;
+  toggleBandCollapsed: (bandId: string) => void;
+  fitBandToNodes: (bandId: string) => void;
+  assignNodeToBand: (bandId: string, nodeId: string) => void;
+  removeNodeFromBand: (bandId: string, nodeId: string) => void;
+  removeBand: (bandId: string) => void;
   addCableEdge: (
     sourceNodeId: string,
     targetNodeId: string,
@@ -810,6 +835,14 @@ export const useAppStore = create<AppState>((set, get) => {
       ...floor,
       nodes: floor.nodes.filter((node) => node.id !== nodeId),
       edges: floor.edges.filter((edge) => !removedEdgeIds.has(edge.id)),
+      bands: getFloorBands(floor).map((band) =>
+        band.nodeIds.includes(nodeId)
+          ? {
+              ...band,
+              nodeIds: band.nodeIds.filter((id) => id !== nodeId),
+            }
+          : band,
+      ),
     }));
     set((state) => {
       const nextTraffic = { ...state.edgeTraffic };
@@ -830,6 +863,377 @@ export const useAppStore = create<AppState>((set, get) => {
         edgeTraffic: nextTraffic,
       };
     });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  addBand: (band) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return { ok: false, error: 'Nenhum workspace aberto.' };
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    if (!activeFloor) {
+      return { ok: false, error: 'Floor ativo não encontrado.' };
+    }
+
+    const titleValidation = validateBandTitle(band.title);
+    if (!titleValidation.ok) {
+      return { ok: false, error: titleValidation.error };
+    }
+    if (!isValidBandColor(band.color)) {
+      return { ok: false, error: 'Cor de Band inválida.' };
+    }
+    if (!Number.isFinite(band.x) || !Number.isFinite(band.y)) {
+      return { ok: false, error: 'Posição de Band inválida.' };
+    }
+
+    const existingBands = getFloorBands(activeFloor);
+    const existingBandIds = existingBands.map((b) => b.id);
+    const bandId =
+      band.id.trim() && !existingBandIds.includes(band.id)
+        ? band.id.trim()
+        : buildBandId(existingBandIds);
+
+    const floorNodeIds = new Set(activeFloor.nodes.map((node) => node.id));
+    const uniqueNodeIds: string[] = [];
+    const seen = new Set<string>();
+    for (const nodeId of band.nodeIds) {
+      if (floorNodeIds.has(nodeId) && !seen.has(nodeId)) {
+        seen.add(nodeId);
+        uniqueNodeIds.push(nodeId);
+      }
+    }
+
+    const clamped = clampBandSize(band.width, band.height);
+    const normalizedBand: Band = {
+      id: bandId,
+      title: titleValidation.title,
+      color: band.color,
+      x: band.x,
+      y: band.y,
+      width: clamped.width,
+      height: clamped.height,
+      collapsed: Boolean(band.collapsed),
+      nodeIds: uniqueNodeIds,
+    };
+
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      bands: [
+        ...getFloorBands(floor).map((existing) => ({
+          ...existing,
+          nodeIds: existing.nodeIds.filter((id) => !seen.has(id)),
+        })),
+        normalizedBand,
+      ],
+    }));
+
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+    return { ok: true, band: normalizedBand };
+  },
+
+  renameBand: (bandId, title) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return { ok: false, error: 'Nenhum workspace aberto.' };
+    }
+    const validation = validateBandTitle(title);
+    if (!validation.ok) {
+      return { ok: false, error: validation.error };
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    const target = activeFloor
+      ? getFloorBands(activeFloor).find((band) => band.id === bandId)
+      : undefined;
+    if (!activeFloor || !target) {
+      return { ok: false, error: 'Band não encontrado no Floor ativo.' };
+    }
+    if (target.title === validation.title) {
+      return { ok: true };
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      bands: getFloorBands(floor).map((band) =>
+        band.id === bandId ? { ...band, title: validation.title } : band,
+      ),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+    return { ok: true };
+  },
+
+  setBandColor: (bandId, color) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return { ok: false, error: 'Nenhum workspace aberto.' };
+    }
+    if (!isValidBandColor(color)) {
+      return { ok: false, error: 'Cor de Band inválida.' };
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    const target = activeFloor
+      ? getFloorBands(activeFloor).find((band) => band.id === bandId)
+      : undefined;
+    if (!activeFloor || !target) {
+      return { ok: false, error: 'Band não encontrado no Floor ativo.' };
+    }
+    if (target.color === color) {
+      return { ok: true };
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      bands: getFloorBands(floor).map((band) =>
+        band.id === bandId ? { ...band, color } : band,
+      ),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+    return { ok: true };
+  },
+
+  moveBand: (bandId, x, y) => {
+    const workspace = get().workspace;
+    if (!workspace || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return;
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    const target = activeFloor
+      ? getFloorBands(activeFloor).find((band) => band.id === bandId)
+      : undefined;
+    if (!target) {
+      return;
+    }
+    const dx = x - target.x;
+    const dy = y - target.y;
+    if (dx === 0 && dy === 0) {
+      return;
+    }
+    const memberSet = new Set(target.nodeIds);
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      bands: getFloorBands(floor).map((band) =>
+        band.id === bandId ? { ...band, x, y } : band,
+      ),
+      nodes: floor.nodes.map((node) =>
+        memberSet.has(node.id)
+          ? { ...node, x: node.x + dx, y: node.y + dy }
+          : node,
+      ),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  resizeBand: (bandId, width, height) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const clamped = clampBandSize(width, height);
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    if (
+      !activeFloor ||
+      !getFloorBands(activeFloor).some((band) => band.id === bandId)
+    ) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      bands: getFloorBands(floor).map((band) =>
+        band.id === bandId
+          ? { ...band, width: clamped.width, height: clamped.height }
+          : band,
+      ),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  toggleBandCollapsed: (bandId) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    if (
+      !activeFloor ||
+      !getFloorBands(activeFloor).some((band) => band.id === bandId)
+    ) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      bands: getFloorBands(floor).map((band) =>
+        band.id === bandId ? { ...band, collapsed: !band.collapsed } : band,
+      ),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  fitBandToNodes: (bandId) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    const target = activeFloor
+      ? getFloorBands(activeFloor).find((band) => band.id === bandId)
+      : undefined;
+    if (!activeFloor || !target) {
+      return;
+    }
+    const memberSet = new Set(target.nodeIds);
+    const memberNodes = activeFloor.nodes.filter((node) =>
+      memberSet.has(node.id),
+    );
+    const bounds = computeBandBoundsFromNodes(memberNodes);
+    if (!bounds) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      bands: getFloorBands(floor).map((band) =>
+        band.id === bandId
+          ? {
+              ...band,
+              x: bounds.x,
+              y: bounds.y,
+              width: bounds.width,
+              height: bounds.height,
+            }
+          : band,
+      ),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  assignNodeToBand: (bandId, nodeId) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    if (!activeFloor) {
+      return;
+    }
+    if (!activeFloor.nodes.some((node) => node.id === nodeId)) {
+      return;
+    }
+    const bands = getFloorBands(activeFloor);
+    if (!bands.some((band) => band.id === bandId)) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      bands: getFloorBands(floor).map((band) => {
+        if (band.id === bandId) {
+          return band.nodeIds.includes(nodeId)
+            ? band
+            : { ...band, nodeIds: [...band.nodeIds, nodeId] };
+        }
+        return band.nodeIds.includes(nodeId)
+          ? { ...band, nodeIds: band.nodeIds.filter((id) => id !== nodeId) }
+          : band;
+      }),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  removeNodeFromBand: (bandId, nodeId) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    const target = activeFloor
+      ? getFloorBands(activeFloor).find((band) => band.id === bandId)
+      : undefined;
+    if (!target || !target.nodeIds.includes(nodeId)) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      bands: getFloorBands(floor).map((band) =>
+        band.id === bandId
+          ? { ...band, nodeIds: band.nodeIds.filter((id) => id !== nodeId) }
+          : band,
+      ),
+    }));
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
+  removeBand: (bandId) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const activeFloor = workspace.floors.find(
+      (floor) => floor.id === workspace.activeFloorId,
+    );
+    if (
+      !activeFloor ||
+      !getFloorBands(activeFloor).some((band) => band.id === bandId)
+    ) {
+      return;
+    }
+    const updated = mapActiveFloor(workspace, (floor) => ({
+      ...floor,
+      bands: getFloorBands(floor).filter((band) => band.id !== bandId),
+    }));
+    set({ workspace: updated });
     scheduleDebouncedSave(get, {
       workspaceId: updated.id,
       projectRoot: updated.projectRoot,
@@ -1156,6 +1560,7 @@ export const useAppStore = create<AppState>((set, get) => {
       camera: createDefaultCamera(),
       nodes: [],
       edges: [],
+      bands: [],
     };
 
     const updated: Workspace = {

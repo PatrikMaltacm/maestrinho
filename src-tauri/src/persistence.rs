@@ -172,6 +172,7 @@ pub fn create_default_workspace(project_root: &Path) -> Workspace {
             camera: CameraState::default(),
             nodes: Vec::new(),
             edges: Vec::new(),
+            bands: Vec::new(),
         }],
         created_at: now.clone(),
         updated_at: now,
@@ -349,7 +350,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::contracts::{CableEdge, CableKind, CanvasNode, NodeKind, ProviderConfig, ProviderKind};
+    use crate::contracts::{
+        Band, CableEdge, CableKind, CanvasNode, NodeKind, ProviderConfig, ProviderKind,
+    };
 
     fn make_temp_dir(label: &str) -> PathBuf {
         let pid = std::process::id();
@@ -444,6 +447,17 @@ mod tests {
                         bidirectional: false,
                         manual_gate: true,
                     }],
+                    bands: vec![Band {
+                        id: "band-1".to_string(),
+                        title: "Squad Core".to_string(),
+                        color: "emerald".to_string(),
+                        x: 60.0,
+                        y: 140.0,
+                        width: 1120.0,
+                        height: 440.0,
+                        collapsed: false,
+                        node_ids: vec!["node-1".to_string(), "node-2".to_string()],
+                    }],
                 },
                 Floor {
                     id: "floor-worktree".to_string(),
@@ -466,6 +480,7 @@ mod tests {
                         metadata: BTreeMap::new(),
                     }],
                     edges: Vec::new(),
+                    bands: Vec::new(),
                 },
             ],
         }
@@ -503,6 +518,8 @@ mod tests {
         assert_eq!(value["schemaVersion"], 1);
         assert_eq!(value["activeFloorId"], "floor-worktree");
         assert_eq!(value["floors"][0]["edges"][0]["sourceNodeId"], "node-1");
+        assert_eq!(value["floors"][0]["bands"][0]["nodeIds"][0], "node-1");
+        assert_eq!(value["floors"][0]["bands"][0]["collapsed"], false);
 
         cleanup_dir(&dir);
     }
@@ -685,6 +702,176 @@ mod tests {
         let node: CanvasNode =
             serde_json::from_str(legacy_node_json).expect("deserialize legacy node");
         assert!(node.role_id.is_none());
+    }
+
+    #[test]
+    fn legacy_floor_without_bands_deserializes_and_validates() {
+        let dir = make_temp_dir("legacy-floor-no-bands");
+        let root_str = dir.to_string_lossy().into_owned();
+        let legacy_json = format!(
+            r#"{{
+                "schemaVersion": 1,
+                "id": "ws-legacy",
+                "name": "Legacy Repo",
+                "projectRoot": {},
+                "activeFloorId": "floor-ground",
+                "createdAt": "2026-12-23T00:00:00Z",
+                "updatedAt": "2026-12-23T00:00:00Z",
+                "floors": [
+                    {{
+                        "id": "floor-ground",
+                        "name": "Ground Floor",
+                        "kind": "ground",
+                        "workdir": ".",
+                        "branch": "main",
+                        "camera": {{ "x": 0.0, "y": 0.0, "zoom": 1.0 }},
+                        "nodes": [],
+                        "edges": []
+                    }}
+                ]
+            }}"#,
+            serde_json::to_string(&root_str).expect("encode root")
+        );
+
+        let maestrinho_dir = dir.join(MAESTRINHO_DIR_NAME);
+        fs::create_dir_all(&maestrinho_dir).expect("create .maestrinho");
+        fs::write(maestrinho_dir.join(WORKSPACE_FILE_NAME), legacy_json)
+            .expect("write legacy workspace");
+
+        let loaded = workspace_load(&root_str).expect("legacy workspace loads cleanly");
+        assert_eq!(loaded.schema_version, WORKSPACE_SCHEMA_VERSION);
+        assert!(loaded.floors[0].bands.is_empty());
+
+        cleanup_dir(&dir);
+    }
+
+    #[test]
+    fn validate_workspace_enforces_band_invariants() {
+        let dir = make_temp_dir("band-validation");
+        let base = sample_multi_floor_workspace(&dir);
+        validate_workspace(&base).expect("base workspace with band is valid");
+
+        // Hex color #RRGGBB is accepted.
+        let mut hex_ws = base.clone();
+        hex_ws.floors[0].bands[0].color = "#34D399".to_string();
+        validate_workspace(&hex_ws).expect("hex color is valid");
+
+        // Empty band id rejected.
+        let mut empty_id = base.clone();
+        empty_id.floors[0].bands[0].id = "   ".to_string();
+        assert!(matches!(
+            validate_workspace(&empty_id),
+            Err(WorkspaceError::Validation(_))
+        ));
+
+        // Duplicate band id rejected.
+        let mut dup_id = base.clone();
+        dup_id.floors[0].bands.push(Band {
+            id: "band-1".to_string(),
+            title: "Outro".to_string(),
+            color: "sky".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 200.0,
+            collapsed: false,
+            node_ids: Vec::new(),
+        });
+        assert!(matches!(
+            validate_workspace(&dup_id),
+            Err(WorkspaceError::Validation(_))
+        ));
+
+        // Empty and control-char title rejected.
+        let mut empty_title = base.clone();
+        empty_title.floors[0].bands[0].title = "  ".to_string();
+        assert!(matches!(
+            validate_workspace(&empty_title),
+            Err(WorkspaceError::Validation(_))
+        ));
+        let mut ctrl_title = base.clone();
+        ctrl_title.floors[0].bands[0].title = "Bad\nTitle".to_string();
+        assert!(matches!(
+            validate_workspace(&ctrl_title),
+            Err(WorkspaceError::Validation(_))
+        ));
+
+        // Invalid colors rejected (unknown preset, shorthand hex, CSS injection, null byte).
+        for bad_color in [
+            "",
+            "purple",
+            "#fff",
+            "#GGGGGG",
+            "red;background:url(x)",
+            "zinc\0",
+        ] {
+            let mut ws = base.clone();
+            ws.floors[0].bands[0].color = bad_color.to_string();
+            assert!(
+                matches!(validate_workspace(&ws), Err(WorkspaceError::Validation(_))),
+                "expected color {bad_color:?} to be rejected"
+            );
+        }
+
+        // Invalid geometry rejected.
+        for (x, y, width, height) in [
+            (f64::NAN, 0.0, 100.0, 100.0),
+            (0.0, f64::INFINITY, 100.0, 100.0),
+            (0.0, 0.0, 0.0, 100.0),
+            (0.0, 0.0, 100.0, -10.0),
+            (0.0, 0.0, f64::NAN, 100.0),
+        ] {
+            let mut ws = base.clone();
+            let band = &mut ws.floors[0].bands[0];
+            band.x = x;
+            band.y = y;
+            band.width = width;
+            band.height = height;
+            assert!(matches!(
+                validate_workspace(&ws),
+                Err(WorkspaceError::Validation(_))
+            ));
+        }
+
+        // Non-existent nodeId rejected.
+        let mut missing_node = base.clone();
+        missing_node.floors[0].bands[0]
+            .node_ids
+            .push("node-does-not-exist".to_string());
+        assert!(matches!(
+            validate_workspace(&missing_node),
+            Err(WorkspaceError::Validation(_))
+        ));
+
+        // Duplicate nodeId inside same band rejected.
+        let mut dup_node_same = base.clone();
+        dup_node_same.floors[0].bands[0]
+            .node_ids
+            .push("node-1".to_string());
+        assert!(matches!(
+            validate_workspace(&dup_node_same),
+            Err(WorkspaceError::Validation(_))
+        ));
+
+        // Same nodeId in two different bands rejected.
+        let mut shared_node = base.clone();
+        shared_node.floors[0].bands.push(Band {
+            id: "band-2".to_string(),
+            title: "Conflito".to_string(),
+            color: "rose".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 200.0,
+            collapsed: false,
+            node_ids: vec!["node-1".to_string()],
+        });
+        assert!(matches!(
+            validate_workspace(&shared_node),
+            Err(WorkspaceError::Validation(_))
+        ));
+
+        cleanup_dir(&dir);
     }
 
     #[test]

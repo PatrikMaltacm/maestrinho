@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { BandLayer } from './BandLayer';
 import { MarkdownNoteNode } from './MarkdownNoteNode';
 import { PromptComposer } from './PromptComposer';
 import { RolesModal } from './RolesModal';
 import { SpatialCanvas } from './SpatialCanvas';
 import { TerminalNode } from './TerminalNode';
+import { getFloorBands } from '../lib/bandHelpers';
 import { syncBrokerTopology } from '../lib/brokerClient';
+import {
+  computeNodesBounds,
+  fitBoundsToViewport,
+} from '../lib/canvasMath';
 import { formatErrorMessage, resolveFloorCwd } from '../lib/floorHelpers';
 import { createNote, isNoteError } from '../lib/notesClient';
 import { listRoles, type AgentRole } from '../lib/rolesClient';
 import { useAppStore } from '../store/useAppStore';
-import type { CanvasNode, Floor } from '../types/workspace';
+import type { Band, CanvasNode, Floor } from '../types/workspace';
 
 interface ActiveFloorStageProps {
   projectRoot: string;
@@ -48,6 +54,16 @@ export function ActiveFloorStage({
   const moveCanvasNode = useAppStore((state) => state.moveCanvasNode);
   const resizeCanvasNode = useAppStore((state) => state.resizeCanvasNode);
   const removeCanvasNode = useAppStore((state) => state.removeCanvasNode);
+  const addBand = useAppStore((state) => state.addBand);
+  const renameBand = useAppStore((state) => state.renameBand);
+  const setBandColor = useAppStore((state) => state.setBandColor);
+  const moveBand = useAppStore((state) => state.moveBand);
+  const resizeBand = useAppStore((state) => state.resizeBand);
+  const toggleBandCollapsed = useAppStore((state) => state.toggleBandCollapsed);
+  const fitBandToNodes = useAppStore((state) => state.fitBandToNodes);
+  const assignNodeToBand = useAppStore((state) => state.assignNodeToBand);
+  const removeNodeFromBand = useAppStore((state) => state.removeNodeFromBand);
+  const removeBand = useAppStore((state) => state.removeBand);
   const addCableEdge = useAppStore((state) => state.addCableEdge);
   const removeCableEdge = useAppStore((state) => state.removeCableEdge);
   const toggleCableDirection = useAppStore(
@@ -170,6 +186,37 @@ export function ActiveFloorStage({
       });
   };
 
+  const handleFocusBand = useCallback(
+    (band: Band) => {
+      const canvasEl = document.querySelector('[data-testid="spatial-canvas"]');
+      const viewport =
+        canvasEl instanceof HTMLElement &&
+        canvasEl.clientWidth > 0 &&
+        canvasEl.clientHeight > 0
+          ? { width: canvasEl.clientWidth, height: canvasEl.clientHeight }
+          : { width: 1200, height: 720 };
+
+      const memberSet = new Set(band.nodeIds);
+      const memberNodes = floor.nodes.filter((node) => memberSet.has(node.id));
+      const bounds =
+        band.collapsed && memberNodes.length > 0
+          ? (computeNodesBounds(memberNodes) ?? {
+              x: band.x,
+              y: band.y,
+              width: band.width,
+              height: band.height,
+            })
+          : {
+              x: band.x,
+              y: band.y,
+              width: band.width,
+              height: band.height,
+            };
+      setActiveFloorCamera(fitBoundsToViewport(bounds, viewport));
+    },
+    [floor.nodes, setActiveFloorCamera],
+  );
+
   return (
     <>
       <SpatialCanvas
@@ -185,6 +232,23 @@ export function ActiveFloorStage({
         roles={roles}
         onRefreshProviders={() => void refreshProviders()}
         onOpenRoles={() => setRolesModalOpen(true)}
+        overlayLayer={
+          <BandLayer
+            bands={getFloorBands(floor)}
+            nodes={floor.nodes}
+            zoom={floor.camera.zoom}
+            onMoveBand={moveBand}
+            onResizeBand={resizeBand}
+            onRenameBand={renameBand}
+            onSetBandColor={setBandColor}
+            onToggleCollapse={toggleBandCollapsed}
+            onFitBand={fitBandToNodes}
+            onFocusBand={handleFocusBand}
+            onAssignNode={assignNodeToBand}
+            onRemoveNode={removeNodeFromBand}
+            onRemoveBand={removeBand}
+          />
+        }
       renderNodeContent={(node, ctx) => {
         if (node.kind === 'terminal' || node.kind === 'agent') {
           return (
@@ -232,6 +296,9 @@ export function ActiveFloorStage({
       onDismissError={onDismissError}
       onCameraChange={setActiveFloorCamera}
       onAddNode={addCanvasNode}
+      onAddBand={(band) => {
+        addBand(band);
+      }}
       onCreateNote={handleCreateNote}
       onMoveNode={moveCanvasNode}
       onResizeNode={resizeCanvasNode}
