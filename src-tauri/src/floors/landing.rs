@@ -314,6 +314,27 @@ fn normalize_diff_status(raw: &str) -> String {
     }
 }
 
+fn normalize_numstat_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(open) = trimmed.find('{') {
+        if let Some(close_rel) = trimmed[open + 1..].find('}') {
+            let close = open + 1 + close_rel;
+            let inside = &trimmed[open + 1..close];
+            if let Some((_, new_part)) = inside.split_once(" => ") {
+                let mut out = String::new();
+                out.push_str(&trimmed[..open]);
+                out.push_str(new_part.trim());
+                out.push_str(&trimmed[close + 1..]);
+                return out.replace("//", "/");
+            }
+        }
+    }
+    if let Some((_, new_path)) = trimmed.split_once(" => ") {
+        return new_path.trim().to_string();
+    }
+    trimmed.to_string()
+}
+
 fn parse_diff_files(name_status_out: &str, numstat_out: &str) -> Vec<FloorDiffFile> {
     let mut stats: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for raw_line in numstat_out.lines() {
@@ -327,7 +348,7 @@ fn parse_diff_files(name_status_out: &str, numstat_out: &str) -> Vec<FloorDiffFi
         }
         let additions = cols[0].parse::<u64>().unwrap_or(0);
         let deletions = cols[1].parse::<u64>().unwrap_or(0);
-        let path = cols.last().copied().unwrap_or_default().to_string();
+        let path = normalize_numstat_path(cols.last().copied().unwrap_or_default());
         if !path.is_empty() {
             stats.insert(path, (additions, deletions));
         }
@@ -479,20 +500,32 @@ fn get_conflicting_files(git: &dyn GitRunner, cwd: &Path) -> Vec<String> {
     }
 }
 
-fn has_git_marker(git: &dyn GitRunner, cwd: &Path, marker: &str) -> bool {
+fn resolve_git_path(git: &dyn GitRunner, cwd: &Path, marker: &str) -> Option<PathBuf> {
     let out = match git.run(cwd, &["rev-parse", "--git-path", marker]) {
         Ok(o) if o.status_code == Some(0) => o,
-        _ => return false,
+        _ => return None,
     };
     let raw = out.stdout.trim();
     if raw.is_empty() {
-        return false;
+        return None;
     }
     let path = Path::new(raw);
     if path.is_absolute() {
-        path.exists()
+        Some(path.to_path_buf())
     } else {
-        cwd.join(path).exists()
+        Some(cwd.join(path))
+    }
+}
+
+fn has_git_marker(git: &dyn GitRunner, cwd: &Path, marker: &str) -> bool {
+    resolve_git_path(git, cwd, marker).is_some_and(|path| path.exists())
+}
+
+fn remove_git_marker(git: &dyn GitRunner, cwd: &Path, marker: &str) {
+    if let Some(path) = resolve_git_path(git, cwd, marker) {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -503,6 +536,8 @@ fn abort_merge(git: &dyn GitRunner, cwd: &Path) {
         // `git merge --squash` does not create MERGE_HEAD; reset --merge restores cleanly.
         let _ = git.run(cwd, &["reset", "--merge"]);
     }
+    // `git merge --squash` also writes `.git/SQUASH_MSG` which reset/abort may leave behind.
+    remove_git_marker(git, cwd, "SQUASH_MSG");
 }
 
 fn abort_rebase(git: &dyn GitRunner, cwd: &Path) {
@@ -721,6 +756,33 @@ pub(crate) fn floor_merge(
         }
     }
 
+    // Validate commit message before switching branches or mutating any worktree.
+    let validated_commit_message = match request.strategy {
+        FloorMergeStrategy::Merge => {
+            let fallback_msg = format!("Merge branch '{source_branch}' into '{target_branch}'");
+            Some(validate_commit_message(
+                request.commit_message.as_deref(),
+                &fallback_msg,
+            )?)
+        }
+        FloorMergeStrategy::Squash => {
+            let fallback_msg = format!("Squash merge '{source_branch}' into '{target_branch}'");
+            Some(validate_commit_message(
+                request.commit_message.as_deref(),
+                &fallback_msg,
+            )?)
+        }
+        FloorMergeStrategy::Rebase => None,
+    };
+
+    // Ensure the Floor worktree actually has `source_branch` checked out before merging/rebasing.
+    let floor_checked_out = get_current_branch(git, &floor_dir)?;
+    if floor_checked_out != source_branch {
+        return Err(FloorError::InvalidRef(format!(
+            "o Floor está em '{floor_checked_out}', mas sourceBranch informada é '{source_branch}'"
+        )));
+    }
+
     // Verify both worktrees are clean before modifying refs.
     ensure_clean_worktree(
         git,
@@ -745,10 +807,8 @@ pub(crate) fn floor_merge(
 
     let merge_outcome_message = match request.strategy {
         FloorMergeStrategy::Merge => {
-            let fallback_msg = format!("Merge branch '{source_branch}' into '{target_branch}'");
-            let commit_msg =
-                validate_commit_message(request.commit_message.as_deref(), &fallback_msg)?;
-            let args = ["merge", "--no-ff", "-m", &commit_msg, &source_branch];
+            let commit_msg = validated_commit_message.as_deref().unwrap_or_default();
+            let args = ["merge", "--no-ff", "-m", commit_msg, &source_branch];
             let out = git.run(&root, &args)?;
             if out.status_code != Some(0) {
                 let conflicts = get_conflicting_files(git, &root);
@@ -792,18 +852,31 @@ pub(crate) fn floor_merge(
                 ));
             }
 
-            let staged_check = git.run(&root, &["diff", "--cached", "--quiet"])?;
+            let staged_check_args = ["diff", "--cached", "--quiet"];
+            let staged_check = match git.run(&root, &staged_check_args) {
+                Ok(o) => o,
+                Err(err) => {
+                    abort_merge(git, &root);
+                    return Err(err);
+                }
+            };
             if staged_check.status_code == Some(0) {
+                remove_git_marker(git, &root, "SQUASH_MSG");
                 format!(
                     "Nenhuma alteração nova para aplicar de '{source_branch}' em '{target_branch}'."
                 )
-            } else {
-                let fallback_msg = format!("Squash merge '{source_branch}' into '{target_branch}'");
-                let commit_msg =
-                    validate_commit_message(request.commit_message.as_deref(), &fallback_msg)?;
-                let commit_args = ["commit", "-m", &commit_msg];
-                let commit_out = git.run(&root, &commit_args)?;
+            } else if staged_check.status_code == Some(1) {
+                let commit_msg = validated_commit_message.as_deref().unwrap_or_default();
+                let commit_args = ["commit", "-m", commit_msg];
+                let commit_out = match git.run(&root, &commit_args) {
+                    Ok(o) => o,
+                    Err(err) => {
+                        abort_merge(git, &root);
+                        return Err(err);
+                    }
+                };
                 if commit_out.status_code != Some(0) {
+                    abort_merge(git, &root);
                     return Err(format_git_failure(
                         &commit_args,
                         &commit_out.stderr,
@@ -814,6 +887,14 @@ pub(crate) fn floor_merge(
                 format!(
                     "Squash merge de '{source_branch}' em '{target_branch}' concluído com sucesso."
                 )
+            } else {
+                abort_merge(git, &root);
+                return Err(format_git_failure(
+                    &staged_check_args,
+                    &staged_check.stderr,
+                    &staged_check.stdout,
+                    staged_check.status_code,
+                ));
             }
         }
         FloorMergeStrategy::Rebase => {
@@ -918,14 +999,14 @@ fn is_gh_auth_error(combined_lower: &str) -> bool {
         || combined_lower.contains("bad credentials")
 }
 
-fn extract_pr_url(stdout: &str, stderr: &str) -> String {
+fn extract_pr_url(stdout: &str, stderr: &str) -> Option<String> {
     for line in stdout.lines().chain(stderr.lines()) {
         let trimmed = line.trim();
         if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-            return trimmed.to_string();
+            return Some(trimmed.to_string());
         }
     }
-    stdout.trim().to_string()
+    None
 }
 
 pub(crate) fn floor_open_pr(
@@ -955,17 +1036,18 @@ pub(crate) fn floor_open_pr(
         }
     }
 
+    // Bind flag values with `=` so leading `-`/`--` in title or body cannot be parsed as flags.
+    let base_arg = format!("--base={base_branch}");
+    let head_arg = format!("--head={branch}");
+    let title_arg = format!("--title={title}");
+    let body_arg = format!("--body={body}");
     let mut args: Vec<&str> = vec![
         "pr",
         "create",
-        "--base",
-        &base_branch,
-        "--head",
-        &branch,
-        "--title",
-        &title,
-        "--body",
-        &body,
+        &base_arg,
+        &head_arg,
+        &title_arg,
+        &body_arg,
     ];
     if request.draft {
         args.push("--draft");
@@ -994,12 +1076,12 @@ pub(crate) fn floor_open_pr(
         )));
     }
 
-    let url = extract_pr_url(&pr_out.stdout, &pr_out.stderr);
-    if url.is_empty() {
+    let Some(url) = extract_pr_url(&pr_out.stdout, &pr_out.stderr) else {
         return Err(FloorError::GitFailed(
-            "gh pr create concluiu sem retornar a URL do Pull Request".to_string(),
+            "gh pr create concluiu sem retornar uma URL http(s) válida para o Pull Request"
+                .to_string(),
         ));
-    }
+    };
 
     Ok(FloorOpenPrResult {
         url,
@@ -1449,6 +1531,7 @@ mod tests {
             assert!(!result.removed_floor, "strategy {:?}", strategy);
             assert_eq!(result.conflicting_files, vec!["README.md"]);
             assert!(!repo.path().join(".git").join("MERGE_HEAD").exists());
+            assert!(!repo.path().join(".git").join("SQUASH_MSG").exists());
             let git_runner = SystemGitRunner::default();
             assert!(!has_git_marker(&git_runner, &wt_path, "rebase-merge"));
             assert!(!has_git_marker(&git_runner, &wt_path, "rebase-apply"));
@@ -1459,6 +1542,153 @@ mod tests {
                 .expect("status wt")
                 .is_empty());
         }
+    }
+
+    struct FailingCommitGitRunner {
+        inner: SystemGitRunner,
+    }
+
+    impl GitRunner for FailingCommitGitRunner {
+        fn run(&self, project_root: &Path, args: &[&str]) -> Result<GitOutput, FloorError> {
+            if args.first() == Some(&"commit") {
+                return Ok(GitOutput {
+                    status_code: Some(1),
+                    stdout: String::new(),
+                    stderr: "hook de commit falhou".to_string(),
+                });
+            }
+            self.inner.run(project_root, args)
+        }
+    }
+
+    #[test]
+    fn squash_commit_failure_cleans_up_ground_floor_and_removes_squash_msg() {
+        let repo = TempDirGuard::new("squash-commit-fail");
+        init_repo(repo.path());
+        let root_str = repo.path().to_string_lossy().into_owned();
+        let (setup_mgr, _) = create_test_manager(Arc::new(FakePrRunner::with_ok("")));
+
+        let wt_rel = ".worktrees/feat-sq-fail";
+        let created = setup_mgr
+            .create(&FloorCreateRequest {
+                project_root: root_str.clone(),
+                branch: "feat/sq-fail".to_string(),
+                path: wt_rel.to_string(),
+                base_ref: Some("main".to_string()),
+                copy_env: false,
+            })
+            .expect("create");
+        let wt_path = PathBuf::from(&created.worktree.path);
+        fs::write(wt_path.join("novo.txt"), "conteudo\n").expect("write");
+        run_git(&wt_path, &["add", "novo.txt"]);
+        run_git(&wt_path, &["commit", "-m", "feat"]);
+
+        let failing_runner = Arc::new(FailingCommitGitRunner {
+            inner: SystemGitRunner::default(),
+        });
+        let manager = FloorManager::with_pr_runner(
+            failing_runner,
+            Arc::new(RecordingCleanup::new()),
+            Arc::new(FakePrRunner::with_ok("")),
+        );
+
+        let err = manager
+            .merge(&FloorMergeRequest {
+                project_root: root_str,
+                floor_id: "floor-sq-fail".to_string(),
+                floor_workdir: wt_rel.to_string(),
+                source_branch: "feat/sq-fail".to_string(),
+                target_branch: "main".to_string(),
+                strategy: FloorMergeStrategy::Squash,
+                commit_message: Some("msg válida".to_string()),
+                remove_floor_after: false,
+            })
+            .expect_err("expected commit failure");
+        assert!(matches!(err, FloorError::GitFailed(_)));
+        assert!(!repo.path().join(".git").join("SQUASH_MSG").exists());
+        assert!(!repo.path().join("novo.txt").exists());
+        let git_runner = SystemGitRunner::default();
+        assert!(get_ground_floor_uncommitted_files(&git_runner, repo.path())
+            .expect("status root")
+            .is_empty());
+    }
+
+    #[test]
+    fn merge_validates_commit_message_and_source_branch_before_checkout() {
+        let repo = TempDirGuard::new("merge-prechecks");
+        init_repo(repo.path());
+        run_git(repo.path(), &["checkout", "-b", "other-root"]);
+        let root_str = repo.path().to_string_lossy().into_owned();
+        let (manager, _) = create_test_manager(Arc::new(FakePrRunner::with_ok("")));
+
+        let wt_rel = ".worktrees/feat-precheck";
+        let created = manager
+            .create(&FloorCreateRequest {
+                project_root: root_str.clone(),
+                branch: "feat/precheck".to_string(),
+                path: wt_rel.to_string(),
+                base_ref: Some("main".to_string()),
+                copy_env: false,
+            })
+            .expect("create");
+        let wt_path = PathBuf::from(&created.worktree.path);
+        fs::write(wt_path.join("a.txt"), "a\n").expect("write");
+        run_git(&wt_path, &["add", "a.txt"]);
+        run_git(&wt_path, &["commit", "-m", "commit"]);
+
+        // Invalid commit message with null byte must fail BEFORE switching Ground Floor branch.
+        assert!(matches!(
+            manager.merge(&FloorMergeRequest {
+                project_root: root_str.clone(),
+                floor_id: "floor-precheck".to_string(),
+                floor_workdir: wt_rel.to_string(),
+                source_branch: "feat/precheck".to_string(),
+                target_branch: "main".to_string(),
+                strategy: FloorMergeStrategy::Squash,
+                commit_message: Some("bad\0msg".to_string()),
+                remove_floor_after: false,
+            }),
+            Err(FloorError::InvalidRef(_))
+        ));
+        let git_runner = SystemGitRunner::default();
+        assert_eq!(
+            get_current_branch(&git_runner, repo.path()).expect("root branch"),
+            "other-root"
+        );
+
+        // Switching floor worktree to another branch must make rebase/merge reject sourceBranch mismatch.
+        run_git(&wt_path, &["checkout", "-b", "feat/divergente"]);
+        assert!(matches!(
+            manager.merge(&FloorMergeRequest {
+                project_root: root_str,
+                floor_id: "floor-precheck".to_string(),
+                floor_workdir: wt_rel.to_string(),
+                source_branch: "feat/precheck".to_string(),
+                target_branch: "main".to_string(),
+                strategy: FloorMergeStrategy::Rebase,
+                commit_message: None,
+                remove_floor_after: false,
+            }),
+            Err(FloorError::InvalidRef(_))
+        ));
+        assert_eq!(
+            get_current_branch(&git_runner, repo.path()).expect("root branch unchanged"),
+            "other-root"
+        );
+    }
+
+    #[test]
+    fn parse_diff_files_handles_renames_in_numstat() {
+        let name_status = "R100\tsrc/old.ts\tsrc/new.ts\nR085\tsrc/sub/a.ts\tsrc/sub/b.ts\n";
+        let numstat = "0\t0\tsrc/old.ts => src/new.ts\n3\t1\tsrc/sub/{a.ts => b.ts}\n";
+        let parsed = parse_diff_files(name_status, numstat);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].path, "src/new.ts");
+        assert_eq!(parsed[0].status, "R");
+        assert_eq!(parsed[0].additions, 0);
+        assert_eq!(parsed[1].path, "src/sub/b.ts");
+        assert_eq!(parsed[1].additions, 3);
+        assert_eq!(parsed[1].deletions, 1);
     }
 
     #[test]
@@ -1620,18 +1850,20 @@ mod tests {
         let calls = fake_pr.calls();
         assert_eq!(calls.len(), 1);
         assert!(calls[0].contains(&"--draft".to_string()));
-        assert!(calls[0].contains(&"--title".to_string()));
-        assert!(calls[0].contains(&"feat: novo PR".to_string()));
+        assert!(calls[0].contains(&"--base=main".to_string()));
+        assert!(calls[0].contains(&"--head=feat/pr-test".to_string()));
+        assert!(calls[0].contains(&"--title=feat: novo PR".to_string()));
+        assert!(calls[0].contains(&"--body=Descrição linha 1\nlinha 2".to_string()));
 
-        // Without push + non-draft
+        // Without push + non-draft, and title/body starting with `--` must stay bound via `=`.
         let pr_res_2 = manager
             .open_pr(&FloorOpenPrRequest {
                 project_root: root_str.clone(),
                 floor_workdir: wt_rel.to_string(),
                 branch: "feat/pr-test".to_string(),
                 base_branch: "main".to_string(),
-                title: "feat: pronto".to_string(),
-                body: String::new(),
+                title: "--web".to_string(),
+                body: "--draft=false".to_string(),
                 draft: false,
                 push_branch: false,
             })
@@ -1639,6 +1871,25 @@ mod tests {
         assert!(!pr_res_2.pushed);
         let calls = fake_pr.calls();
         assert!(!calls[1].contains(&"--draft".to_string()));
+        assert!(calls[1].contains(&"--title=--web".to_string()));
+        assert!(calls[1].contains(&"--body=--draft=false".to_string()));
+
+        // stdout without http(s) URL must fail instead of returning arbitrary text.
+        let bad_url_pr = Arc::new(FakePrRunner::with_ok("PR criado sem url valida\n"));
+        let (mgr_bad_url, _) = create_test_manager(bad_url_pr);
+        assert!(matches!(
+            mgr_bad_url.open_pr(&FloorOpenPrRequest {
+                project_root: root_str.clone(),
+                floor_workdir: wt_rel.to_string(),
+                branch: "feat/pr-test".to_string(),
+                base_branch: "main".to_string(),
+                title: "feat: bad url".to_string(),
+                body: String::new(),
+                draft: false,
+                push_branch: false,
+            }),
+            Err(FloorError::GitFailed(_))
+        ));
 
         // Reject invalid title / injection
         assert!(matches!(

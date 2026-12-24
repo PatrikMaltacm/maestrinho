@@ -1007,4 +1007,79 @@ describe('useAppStore', () => {
     await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
     expect(mockedSave).toHaveBeenCalledTimes(1);
   });
+
+  it('completeFloorLanding descarta atualizacao se o projeto mudar durante await (removedFloor false e true)', async () => {
+    const wsA = makeWorkspace();
+    wsA.floors.push({
+      id: 'floor-feat',
+      name: 'Feat',
+      kind: 'worktree',
+      workdir: '.worktrees/feat',
+      branch: 'feat/a',
+      camera: { x: 0, y: 0, zoom: 1 },
+      nodes: [],
+      edges: [],
+    });
+    const wsB: Workspace = {
+      ...makeWorkspace(),
+      id: 'ws-b',
+      name: 'Beta',
+      projectRoot: 'D:\\Projetos\\Beta',
+    };
+    const wtB: floorsClient.WorktreeInfo = {
+      path: 'D:/Projetos/Beta',
+      head: 'bbb',
+      branch: 'main',
+      detached: false,
+      bare: false,
+      locked: false,
+      lockReason: null,
+      prunable: false,
+      prunableReason: null,
+      isMain: true,
+    };
+
+    // Caso 1: removedFloor === false
+    useAppStore.setState({ workspace: wsA, worktrees: [], pendingLandFloorId: 'floor-feat' });
+    let resolveListA!: (value: floorsClient.WorktreeInfo[]) => void;
+    mockedListFloors.mockImplementationOnce(
+      () =>
+        new Promise<floorsClient.WorktreeInfo[]>((resolve) => {
+          resolveListA = resolve;
+        }),
+    );
+
+    const landingNoRemove = useAppStore
+      .getState()
+      .completeFloorLanding('floor-feat', false);
+    useAppStore.setState({ workspace: wsB, worktrees: [wtB], pendingLandFloorId: 'floor-other' });
+    resolveListA([]);
+    await landingNoRemove;
+
+    expect(useAppStore.getState().workspace?.id).toBe('ws-b');
+    expect(useAppStore.getState().worktrees).toEqual([wtB]);
+    expect(useAppStore.getState().pendingLandFloorId).toBe('floor-other');
+
+    // Caso 2: removedFloor === true (troca durante saveWorkspace)
+    useAppStore.setState({ workspace: wsA, worktrees: [], pendingLandFloorId: 'floor-feat', error: null });
+    let resolveSaveA!: () => void;
+    mockedSave.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSaveA = resolve;
+        }),
+    );
+
+    const landingRemove = useAppStore
+      .getState()
+      .completeFloorLanding('floor-feat', true);
+    useAppStore.setState({ workspace: wsB, worktrees: [wtB], pendingLandFloorId: 'floor-other', error: null });
+    resolveSaveA();
+    await landingRemove;
+
+    expect(useAppStore.getState().workspace?.id).toBe('ws-b');
+    expect(useAppStore.getState().worktrees).toEqual([wtB]);
+    expect(useAppStore.getState().pendingLandFloorId).toBe('floor-other');
+    expect(useAppStore.getState().error).toBeNull();
+  });
 });

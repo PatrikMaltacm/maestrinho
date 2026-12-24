@@ -1714,15 +1714,32 @@ export const useAppStore = create<AppState>((set, get) => {
       return;
     }
 
+    const originWorkspaceId = workspace.id;
+    const originProjectRoot = workspace.projectRoot;
+    const isSameWorkspace = () => {
+      const latest = get().workspace;
+      return (
+        latest !== null &&
+        latest.id === originWorkspaceId &&
+        latest.projectRoot === originProjectRoot
+      );
+    };
+
     if (!removedFloor) {
-      const worktrees = await safeListWorktrees(workspace.projectRoot);
+      const worktrees = await safeListWorktrees(originProjectRoot);
+      if (!isSameWorkspace()) {
+        return;
+      }
       set({ worktrees });
       return;
     }
 
     const target = workspace.floors.find((f) => f.id === floorId);
     if (!target || target.kind === 'ground' || target.id === GROUND_FLOOR_ID) {
-      const worktrees = await safeListWorktrees(workspace.projectRoot);
+      const worktrees = await safeListWorktrees(originProjectRoot);
+      if (!isSameWorkspace()) {
+        return;
+      }
       set({ worktrees, pendingLandFloorId: null });
       return;
     }
@@ -1766,7 +1783,14 @@ export const useAppStore = create<AppState>((set, get) => {
       saveError = `O Floor "${target.name}" foi mesclado e removido do disco, mas workspace.json falhou ao salvar (${formatErrorMessage(err)}).`;
     }
 
+    if (!isSameWorkspace()) {
+      return;
+    }
+
     const worktrees = await safeListWorktrees(updated.projectRoot);
+    if (!isSameWorkspace()) {
+      return;
+    }
     set({
       workspace: updated,
       worktrees,
