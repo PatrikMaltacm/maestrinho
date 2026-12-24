@@ -1832,6 +1832,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
     cancelPendingWorkspaceSave();
     terminalSessions.destroyFloorSessions(target.id);
+    for (const removedNode of target.nodes) {
+      void clearSessionScrollback(originProjectRoot, removedNode.id).catch(
+        () => undefined,
+      );
+    }
 
     const remaining = workspace.floors.filter((f) => f.id !== target.id);
     const nextActiveId =

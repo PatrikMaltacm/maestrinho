@@ -1224,4 +1224,65 @@ describe('useAppStore', () => {
       'n-feat-2',
     );
   });
+
+  it('completeFloorLanding limpa scrollback dos nos removidos apenas quando removedFloor === true', async () => {
+    const ws = makeWorkspace();
+    ws.floors.push({
+      id: 'floor-land',
+      name: 'Land',
+      kind: 'worktree',
+      workdir: '.worktrees/land',
+      branch: 'feat/land',
+      camera: { x: 0, y: 0, zoom: 1 },
+      nodes: [
+        {
+          id: 'n-land-1',
+          title: 'Land Agent',
+          kind: 'agent',
+          x: 0,
+          y: 0,
+          width: 400,
+          height: 300,
+          provider: null,
+          contentRef: null,
+          metadata: {},
+        },
+        {
+          id: 'n-land-2',
+          title: 'Land Shell',
+          kind: 'terminal',
+          x: 100,
+          y: 0,
+          width: 400,
+          height: 300,
+          provider: null,
+          contentRef: null,
+          metadata: {},
+        },
+      ],
+      edges: [],
+    });
+
+    mockedListFloors.mockResolvedValue([]);
+    mockedSave.mockResolvedValue(undefined);
+    useAppStore.setState({
+      workspace: ws,
+      worktrees: [],
+      pendingLandFloorId: 'floor-land',
+    });
+
+    await useAppStore.getState().completeFloorLanding('floor-land', false);
+    expect(mockedClearScrollback).not.toHaveBeenCalled();
+
+    await useAppStore.getState().completeFloorLanding('floor-land', true);
+    expect(mockedClearScrollback).toHaveBeenCalledTimes(2);
+    expect(mockedClearScrollback).toHaveBeenCalledWith(
+      ws.projectRoot,
+      'n-land-1',
+    );
+    expect(mockedClearScrollback).toHaveBeenCalledWith(
+      ws.projectRoot,
+      'n-land-2',
+    );
+  });
 });
