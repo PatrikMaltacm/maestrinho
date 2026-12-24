@@ -10,6 +10,7 @@ import { IconTooltip } from './IconTooltip';
 import {
   BranchIcon,
   CloseIcon,
+  MergeIcon,
   PlusIcon,
   SidebarToggleIcon,
 } from './Icons';
@@ -23,6 +24,7 @@ interface FloorsSidebarProps {
   onSelectFloor: (floorId: string) => void;
   onOpenCreateFloor: () => void;
   onRequestRemoveFloor: (floorId: string) => void;
+  onRequestLandFloor?: (floorId: string) => void;
 }
 
 const STATUS_DOT: Record<
@@ -70,6 +72,7 @@ export function FloorsSidebar({
   onSelectFloor,
   onOpenCreateFloor,
   onRequestRemoveFloor,
+  onRequestLandFloor,
 }: FloorsSidebarProps) {
   const [collapsed, setCollapsed] = useState<boolean>(readInitialCollapsed);
 
@@ -198,17 +201,32 @@ export function FloorsSidebar({
                 </button>
 
                 {removable && (
-                  <IconTooltip label="Remover Floor" side="left">
-                    <button
-                      type="button"
-                      onClick={() => onRequestRemoveFloor(floor.id)}
-                      aria-label={`Remover floor ${floor.name}`}
-                      title={`Remover ${floor.name}`}
-                      className="mr-1 flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 opacity-70 transition hover:bg-white/[0.06] hover:text-rose-300 group-hover:opacity-100 focus:opacity-100 focus:outline-none focus:ring-1 focus:ring-white/20"
-                    >
-                      <CloseIcon className="h-3 w-3" />
-                    </button>
-                  </IconTooltip>
+                  <div className="mr-1 flex shrink-0 items-center gap-0.5">
+                    {onRequestLandFloor && (
+                      <IconTooltip label="Land Floor" side="left">
+                        <button
+                          type="button"
+                          onClick={() => onRequestLandFloor(floor.id)}
+                          aria-label={`Land floor ${floor.name}`}
+                          title={`Land Floor ${floor.name}`}
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 opacity-70 transition hover:bg-white/[0.06] hover:text-emerald-300 group-hover:opacity-100 focus:opacity-100 focus:outline-none focus:ring-1 focus:ring-white/20"
+                        >
+                          <MergeIcon className="h-3 w-3" />
+                        </button>
+                      </IconTooltip>
+                    )}
+                    <IconTooltip label="Remover Floor" side="left">
+                      <button
+                        type="button"
+                        onClick={() => onRequestRemoveFloor(floor.id)}
+                        aria-label={`Remover floor ${floor.name}`}
+                        title={`Remover ${floor.name}`}
+                        className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 opacity-70 transition hover:bg-white/[0.06] hover:text-rose-300 group-hover:opacity-100 focus:opacity-100 focus:outline-none focus:ring-1 focus:ring-white/20"
+                      >
+                        <CloseIcon className="h-3 w-3" />
+                      </button>
+                    </IconTooltip>
+                  </div>
                 )}
               </div>
             );

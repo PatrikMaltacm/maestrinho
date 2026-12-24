@@ -123,6 +123,7 @@ interface AppState {
   error: string | null;
   createFloorOpen: boolean;
   pendingRemoveFloorId: string | null;
+  pendingLandFloorId: string | null;
   liftedNodeId: string | null;
   dockedNodeId: string | null;
   focusedNodeId: string | null;
@@ -137,6 +138,7 @@ interface AppState {
   setCreateProjectOpen: (open: boolean) => void;
   setCreateFloorOpen: (open: boolean) => void;
   requestRemoveFloor: (floorId: string | null) => void;
+  requestLandFloor: (floorId: string | null) => void;
 
   bootstrapProjects: () => Promise<void>;
   createProject: (params: CreateProjectParams) => Promise<boolean>;
@@ -199,6 +201,10 @@ interface AppState {
   rejectGatedMessage: (messageId: string) => Promise<void>;
   createNewFloor: (params: CreateFloorParams) => Promise<boolean>;
   confirmRemoveFloor: (floorId: string, force: boolean) => Promise<boolean>;
+  completeFloorLanding: (
+    floorId: string,
+    removedFloor: boolean,
+  ) => Promise<void>;
 }
 
 async function safeListWorktrees(projectRoot: string): Promise<WorktreeInfo[]> {
@@ -282,6 +288,7 @@ export const useAppStore = create<AppState>((set, get) => {
         isBusy: false,
         createFloorOpen: false,
         pendingRemoveFloorId: null,
+        pendingLandFloorId: null,
         liftedNodeId: null,
         dockedNodeId: null,
         focusedNodeId: null,
@@ -312,6 +319,7 @@ export const useAppStore = create<AppState>((set, get) => {
     error: null,
     createFloorOpen: false,
     pendingRemoveFloorId: null,
+    pendingLandFloorId: null,
     liftedNodeId: null,
     dockedNodeId: null,
     focusedNodeId: null,
@@ -328,6 +336,8 @@ export const useAppStore = create<AppState>((set, get) => {
     setCreateFloorOpen: (open) => set({ createFloorOpen: open, error: null }),
     requestRemoveFloor: (floorId) =>
       set({ pendingRemoveFloorId: floorId, error: null }),
+    requestLandFloor: (floorId) =>
+      set({ pendingLandFloorId: floorId, error: null }),
 
     bootstrapProjects: async () => {
       if (bootstrapInFlight) {
@@ -427,6 +437,7 @@ export const useAppStore = create<AppState>((set, get) => {
           isBusy: false,
           createFloorOpen: false,
           pendingRemoveFloorId: null,
+          pendingLandFloorId: null,
           liftedNodeId: null,
           dockedNodeId: null,
           focusedNodeId: null,
@@ -528,6 +539,7 @@ export const useAppStore = create<AppState>((set, get) => {
           error: null,
           createFloorOpen: false,
           pendingRemoveFloorId: null,
+          pendingLandFloorId: null,
           liftedNodeId: null,
           dockedNodeId: null,
           focusedNodeId: null,
@@ -1694,6 +1706,74 @@ export const useAppStore = create<AppState>((set, get) => {
       ...clearingFocus,
     });
     return true;
+  },
+
+  completeFloorLanding: async (floorId, removedFloor) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+
+    if (!removedFloor) {
+      const worktrees = await safeListWorktrees(workspace.projectRoot);
+      set({ worktrees });
+      return;
+    }
+
+    const target = workspace.floors.find((f) => f.id === floorId);
+    if (!target || target.kind === 'ground' || target.id === GROUND_FLOOR_ID) {
+      const worktrees = await safeListWorktrees(workspace.projectRoot);
+      set({ worktrees, pendingLandFloorId: null });
+      return;
+    }
+
+    cancelPendingWorkspaceSave();
+    terminalSessions.destroyFloorSessions(target.id);
+
+    const remaining = workspace.floors.filter((f) => f.id !== target.id);
+    const nextActiveId =
+      workspace.activeFloorId === target.id
+        ? (remaining.find((f) => f.kind === 'ground')?.id ??
+          remaining[0]?.id ??
+          GROUND_FLOOR_ID)
+        : workspace.activeFloorId;
+
+    const updated: Workspace = {
+      ...workspace,
+      activeFloorId: nextActiveId,
+      floors: remaining,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const clearingFocus =
+      workspace.activeFloorId === target.id
+        ? {
+            liftedNodeId: null,
+            dockedNodeId: null,
+            focusedNodeId: null,
+            selectedEdgeId: null,
+            edgeTraffic: {},
+          }
+        : {};
+    if (workspace.activeFloorId === target.id) {
+      clearAllEdgePulseTimers();
+    }
+
+    let saveError: string | null = null;
+    try {
+      await saveWorkspace(updated.projectRoot, updated);
+    } catch (err) {
+      saveError = `O Floor "${target.name}" foi mesclado e removido do disco, mas workspace.json falhou ao salvar (${formatErrorMessage(err)}).`;
+    }
+
+    const worktrees = await safeListWorktrees(updated.projectRoot);
+    set({
+      workspace: updated,
+      worktrees,
+      pendingLandFloorId: null,
+      error: saveError,
+      ...clearingFocus,
+    });
   },
   };
 });

@@ -12,8 +12,9 @@ use crate::broker::{
 };
 use crate::contracts::{Workspace, WorkspaceError};
 use crate::floors::{
-    FloorCreateRequest, FloorCreateResult, FloorError, FloorManager, FloorPruneResult,
-    FloorRemoveRequest, WorktreeInfo,
+    FloorCreateRequest, FloorCreateResult, FloorDiffRequest, FloorDiffSummary, FloorError,
+    FloorManager, FloorMergeRequest, FloorMergeResult, FloorOpenPrRequest, FloorOpenPrResult,
+    FloorPruneResult, FloorRemoveRequest, WorktreeInfo,
 };
 use crate::notes::watcher::TauriNoteEventSink;
 use crate::notes::{self, NoteDocument, NoteError, NoteWatcherManager};
@@ -392,6 +393,39 @@ pub async fn floor_prune(
     tauri::async_runtime::spawn_blocking(move || mgr.prune(&project_root))
         .await
         .map_err(|err| FloorError::GitFailed(format!("falha ao podar floors: {err}")))?
+}
+
+#[tauri::command]
+pub async fn floor_diff(
+    request: FloorDiffRequest,
+    manager: State<'_, Arc<FloorManager>>,
+) -> Result<FloorDiffSummary, FloorError> {
+    let mgr = Arc::clone(&*manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.diff(&request))
+        .await
+        .map_err(|err| FloorError::GitFailed(format!("falha ao obter diff do floor: {err}")))?
+}
+
+#[tauri::command]
+pub async fn floor_merge(
+    request: FloorMergeRequest,
+    manager: State<'_, Arc<FloorManager>>,
+) -> Result<FloorMergeResult, FloorError> {
+    let mgr = Arc::clone(&*manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.merge(&request))
+        .await
+        .map_err(|err| FloorError::GitFailed(format!("falha ao fazer merge do floor: {err}")))?
+}
+
+#[tauri::command]
+pub async fn floor_open_pr(
+    request: FloorOpenPrRequest,
+    manager: State<'_, Arc<FloorManager>>,
+) -> Result<FloorOpenPrResult, FloorError> {
+    let mgr = Arc::clone(&*manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.open_pr(&request))
+        .await
+        .map_err(|err| FloorError::GitFailed(format!("falha ao abrir PR do floor: {err}")))?
 }
 
 #[tauri::command]

@@ -3,6 +3,7 @@ import { ActiveFloorStage } from './components/ActiveFloorStage';
 import { CreateFloorModal } from './components/CreateFloorModal';
 import { CreateProjectModal } from './components/CreateProjectModal';
 import { EmptyWorkspaceView } from './components/EmptyWorkspaceView';
+import { FloorLandingModal } from './components/FloorLandingModal';
 import { FloorsSidebar } from './components/FloorsSidebar';
 import { RemoveFloorDialog } from './components/RemoveFloorDialog';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
@@ -25,6 +26,7 @@ export default function App() {
   const pendingRemoveFloorId = useAppStore(
     (state) => state.pendingRemoveFloorId,
   );
+  const pendingLandFloorId = useAppStore((state) => state.pendingLandFloorId);
 
   const bootstrapProjects = useAppStore((state) => state.bootstrapProjects);
   const setCreateProjectOpen = useAppStore(
@@ -37,8 +39,12 @@ export default function App() {
   const selectFloor = useAppStore((state) => state.selectFloor);
   const setCreateFloorOpen = useAppStore((state) => state.setCreateFloorOpen);
   const requestRemoveFloor = useAppStore((state) => state.requestRemoveFloor);
+  const requestLandFloor = useAppStore((state) => state.requestLandFloor);
   const createNewFloor = useAppStore((state) => state.createNewFloor);
   const confirmRemoveFloor = useAppStore((state) => state.confirmRemoveFloor);
+  const completeFloorLanding = useAppStore(
+    (state) => state.completeFloorLanding,
+  );
 
   useEffect(() => {
     void bootstrapProjects();
@@ -82,6 +88,10 @@ export default function App() {
     workspace && pendingRemoveFloorId
       ? workspace.floors.find((f) => f.id === pendingRemoveFloorId)
       : undefined;
+  const pendingLandFloor =
+    workspace && pendingLandFloorId
+      ? workspace.floors.find((f) => f.id === pendingLandFloorId)
+      : undefined;
 
   return (
     <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
@@ -101,7 +111,10 @@ export default function App() {
             projectRoot={workspace.projectRoot}
             floor={activeFloor}
             error={
-              createProjectOpen || createFloorOpen || pendingRemoveFloor
+              createProjectOpen ||
+              createFloorOpen ||
+              pendingRemoveFloor ||
+              pendingLandFloor
                 ? null
                 : error
             }
@@ -145,6 +158,7 @@ export default function App() {
           onSelectFloor={(floorId) => void selectFloor(floorId)}
           onOpenCreateFloor={() => setCreateFloorOpen(true)}
           onRequestRemoveFloor={(floorId) => requestRemoveFloor(floorId)}
+          onRequestLandFloor={(floorId) => requestLandFloor(floorId)}
         />
       )}
 
@@ -175,6 +189,21 @@ export default function App() {
           error={error}
           onCancel={() => requestRemoveFloor(null)}
           onConfirm={confirmRemoveFloor}
+        />
+      )}
+
+      {workspace && pendingLandFloor && (
+        <FloorLandingModal
+          projectRoot={workspace.projectRoot}
+          floor={pendingLandFloor}
+          worktrees={worktrees}
+          onClose={() => requestLandFloor(null)}
+          onFloorMerged={async (result) => {
+            await completeFloorLanding(
+              pendingLandFloor.id,
+              result.removedFloor,
+            );
+          }}
         />
       )}
     </div>
