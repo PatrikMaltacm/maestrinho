@@ -38,6 +38,15 @@ describe('floorsClient', () => {
     expect(
       isFloorError({ code: 'cannotRemoveMainWorktree', message: 'main' }),
     ).toBe(true);
+    expect(
+      isFloorError({ code: 'mergeConflict', message: 'conflito' }),
+    ).toBe(true);
+    expect(
+      isFloorError({ code: 'dirtyWorktree', message: 'alterações pendentes' }),
+    ).toBe(true);
+    expect(
+      isFloorError({ code: 'prCliUnavailable', message: 'gh ausente' }),
+    ).toBe(true);
     expect(isFloorError({ code: 'unknown', message: 'nope' })).toBe(false);
     expect(isFloorError(null)).toBe(false);
   });

@@ -7,6 +7,9 @@ export type FloorErrorCode =
   | 'invalidFloorId'
   | 'cannotRemoveMainWorktree'
   | 'cleanupFailed'
+  | 'mergeConflict'
+  | 'dirtyWorktree'
+  | 'prCliUnavailable'
   | 'gitFailed'
   | 'timeout'
   | 'io';
@@ -60,6 +63,9 @@ const FLOOR_ERROR_CODES: ReadonlySet<string> = new Set<FloorErrorCode>([
   'invalidFloorId',
   'cannotRemoveMainWorktree',
   'cleanupFailed',
+  'mergeConflict',
+  'dirtyWorktree',
+  'prCliUnavailable',
   'gitFailed',
   'timeout',
   'io',

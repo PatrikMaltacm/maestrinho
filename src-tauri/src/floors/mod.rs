@@ -1,3 +1,4 @@
+pub mod landing;
 pub mod manager;
 
 use std::io::Read;
@@ -13,6 +14,7 @@ use thiserror::Error;
 use crate::pty::PtyManager;
 
 pub const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_PR_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Error)]
 #[serde(tag = "code", content = "message", rename_all = "camelCase")]
@@ -29,6 +31,12 @@ pub enum FloorError {
     CannotRemoveMainWorktree(String),
     #[error("falha ao liberar recursos do Floor antes da remoção: {0}")]
     CleanupFailed(String),
+    #[error("conflito durante o merge: {0}")]
+    MergeConflict(String),
+    #[error("existem alterações não commitadas: {0}")]
+    DirtyWorktree(String),
+    #[error("CLI gh indisponível ou não autenticada: {0}")]
+    PrCliUnavailable(String),
     #[error("comando git falhou: {0}")]
     GitFailed(String),
     #[error("timeout ao executar comando git: {0}")]
@@ -96,6 +104,11 @@ pub struct GitOutput {
 /// Abstract `git` CLI runner so parsing and error handling can be tested deterministically.
 pub trait GitRunner: Send + Sync {
     fn run(&self, project_root: &Path, args: &[&str]) -> Result<GitOutput, FloorError>;
+}
+
+/// Abstract GitHub CLI (`gh`) runner so PR creation can be tested without network or local auth.
+pub trait PrRunner: Send + Sync {
+    fn run(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, FloorError>;
 }
 
 /// Resource cleanup hook executed before `git worktree remove` to release Windows file locks.
@@ -191,6 +204,74 @@ fn spawn_pipe_reader(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHa
     })
 }
 
+pub(crate) fn run_command_with_timeout(
+    mut cmd: Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<GitOutput, FloorError> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd.spawn().map_err(|err| {
+        if label.starts_with("gh") && err.kind() == std::io::ErrorKind::NotFound {
+            FloorError::PrCliUnavailable(
+                "GitHub CLI (gh) não encontrado no PATH. Instale em https://cli.github.com/ e execute 'gh auth login'.".to_string(),
+            )
+        } else {
+            FloorError::GitFailed(format!("falha ao iniciar {label}: {err}"))
+        }
+    })?;
+
+    let stdout_handle = spawn_pipe_reader(child.stdout.take());
+    let stderr_handle = spawn_pipe_reader(child.stderr.take());
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(FloorError::Timeout(format!(
+                        "{label} excedeu timeout de {}s",
+                        timeout.as_secs()
+                    )));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(FloorError::GitFailed(format!(
+                    "falha ao aguardar {label}: {err}"
+                )));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+
+    Ok(GitOutput {
+        status_code: status.code(),
+        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+    })
+}
+
 impl GitRunner for SystemGitRunner {
     fn run(&self, project_root: &Path, args: &[&str]) -> Result<GitOutput, FloorError> {
         let mut cmd = Command::new("git");
@@ -198,63 +279,43 @@ impl GitRunner for SystemGitRunner {
         cmd.arg("-c")
             .arg("core.quotepath=false")
             .args(args)
-            .current_dir(project_root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .current_dir(project_root);
 
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+        let label = format!("git {}", args.join(" "));
+        run_command_with_timeout(cmd, self.timeout, &label)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SystemPrRunner {
+    timeout: Duration,
+}
+
+impl Default for SystemPrRunner {
+    fn default() -> Self {
+        Self {
+            timeout: DEFAULT_PR_TIMEOUT,
         }
+    }
+}
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|err| FloorError::GitFailed(format!("falha ao iniciar git: {err}")))?;
+impl SystemPrRunner {
+    pub fn new(timeout: Duration) -> Self {
+        Self { timeout }
+    }
+}
 
-        let stdout_handle = spawn_pipe_reader(child.stdout.take());
-        let stderr_handle = spawn_pipe_reader(child.stderr.take());
+impl PrRunner for SystemPrRunner {
+    fn run(&self, cwd: &Path, args: &[&str]) -> Result<GitOutput, FloorError> {
+        let mut cmd = Command::new("gh");
+        cmd.args(args).current_dir(cwd);
 
-        let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        let _ = stdout_handle.join();
-                        let _ = stderr_handle.join();
-                        return Err(FloorError::Timeout(format!(
-                            "git {} excedeu timeout de {}s",
-                            args.join(" "),
-                            self.timeout.as_secs()
-                        )));
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(err) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
-                    return Err(FloorError::GitFailed(format!(
-                        "falha ao aguardar git: {err}"
-                    )));
-                }
-            }
+        let label = if let Some(first) = args.first() {
+            format!("gh {first}")
+        } else {
+            "gh".to_string()
         };
-
-        let stdout_bytes = stdout_handle.join().unwrap_or_default();
-        let stderr_bytes = stderr_handle.join().unwrap_or_default();
-
-        Ok(GitOutput {
-            status_code: status.code(),
-            stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
-        })
+        run_command_with_timeout(cmd, self.timeout, &label)
     }
 }
 
@@ -329,4 +390,8 @@ pub fn parse_worktree_list_porcelain(output: &str) -> Vec<WorktreeInfo> {
     worktrees
 }
 
+pub use landing::{
+    FloorDiffFile, FloorDiffRequest, FloorDiffSummary, FloorMergeRequest, FloorMergeResult,
+    FloorMergeStrategy, FloorOpenPrRequest, FloorOpenPrResult, MAX_PATCH_BYTES,
+};
 pub use manager::FloorManager;

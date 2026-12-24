@@ -298,3 +298,38 @@ export function TargetIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
     </svg>
   );
 }
+
+export function MergeIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <circle cx="4.2" cy="3.6" r="1.5" />
+      <circle cx="4.2" cy="12.4" r="1.5" />
+      <circle cx="11.8" cy="10.2" r="1.5" />
+      <path d="M4.2 5.1v5.8" />
+      <path d="M4.2 5.4c0 2.6 2.6 4.8 6.1 4.8" />
+    </svg>
+  );
+}
+
+export function PullRequestIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <circle cx="4.2" cy="3.8" r="1.5" />
+      <circle cx="4.2" cy="12.2" r="1.5" />
+      <circle cx="11.8" cy="12.2" r="1.5" />
+      <path d="M4.2 5.3v5.4" />
+      <path d="M11.8 10.7V6.1a2.2 2.2 0 0 0-2.2-2.2H8" />
+      <path d="M9.5 2.4L7.8 3.9l1.7 1.5" />
+    </svg>
+  );
+}
+
+export function DiffIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M5.5 3.2v5.4M2.8 5.9h5.4" />
+      <path d="M10.5 9.8h2.8" />
+      <rect x="1.8" y="1.8" width="12.4" height="12.4" rx="2" />
+    </svg>
+  );
+}

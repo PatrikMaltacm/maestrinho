@@ -6,16 +6,18 @@ use std::thread;
 use std::time::Duration;
 
 use crate::floors::{
-    parse_worktree_list_porcelain, CompositeFloorCleanup, FloorCreateRequest, FloorCreateResult,
-    FloorError, FloorPruneResult, FloorRemoveRequest, FloorResourceCleanup, GitRunner,
-    PtyFloorCleanup, SystemGitRunner, WorktreeInfo,
+    landing, parse_worktree_list_porcelain, CompositeFloorCleanup, FloorCreateRequest,
+    FloorCreateResult, FloorDiffRequest, FloorDiffSummary, FloorError, FloorMergeRequest,
+    FloorMergeResult, FloorOpenPrRequest, FloorOpenPrResult, FloorPruneResult, FloorRemoveRequest,
+    FloorResourceCleanup, GitRunner, PrRunner, PtyFloorCleanup, SystemGitRunner, SystemPrRunner,
+    WorktreeInfo,
 };
 use crate::pty::PtyManager;
 
-const GROUND_FLOOR_ID: &str = "floor-ground";
+pub(crate) const GROUND_FLOOR_ID: &str = "floor-ground";
 const REMOVE_RETRY_DELAY: Duration = Duration::from_millis(150);
 
-fn validate_project_root(project_root: &str) -> Result<(PathBuf, PathBuf), FloorError> {
+pub(crate) fn validate_project_root(project_root: &str) -> Result<(PathBuf, PathBuf), FloorError> {
     if project_root.trim().is_empty() || project_root.contains('\0') {
         return Err(FloorError::InvalidProjectRoot(
             "projectRoot vazio ou contendo byte nulo".to_string(),
@@ -50,7 +52,7 @@ fn validate_project_root(project_root: &str) -> Result<(PathBuf, PathBuf), Floor
     Ok((path, canonical))
 }
 
-fn validate_git_ref(value: &str, label: &str) -> Result<String, FloorError> {
+pub(crate) fn validate_git_ref(value: &str, label: &str) -> Result<String, FloorError> {
     if value.trim().is_empty() || value != value.trim() {
         return Err(FloorError::InvalidRef(format!(
             "{label} vazio ou com espaços nas extremidades"
@@ -167,7 +169,12 @@ fn copy_env_if_present(
     Ok(true)
 }
 
-fn format_git_failure(args: &[&str], stderr: &str, stdout: &str, code: Option<i32>) -> FloorError {
+pub(crate) fn format_git_failure(
+    args: &[&str],
+    stderr: &str,
+    stdout: &str,
+    code: Option<i32>,
+) -> FloorError {
     let detail = if !stderr.trim().is_empty() {
         stderr.trim()
     } else if !stdout.trim().is_empty() {
@@ -182,18 +189,27 @@ fn format_git_failure(args: &[&str], stderr: &str, stdout: &str, code: Option<i3
     ))
 }
 
-fn canonical_or_normalized(path: &Path) -> PathBuf {
+pub(crate) fn canonical_or_normalized(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 pub struct FloorManager {
     git: Arc<dyn GitRunner>,
     cleanup: Arc<dyn FloorResourceCleanup>,
+    pr: Arc<dyn PrRunner>,
 }
 
 impl FloorManager {
     pub fn new(git: Arc<dyn GitRunner>, cleanup: Arc<dyn FloorResourceCleanup>) -> Self {
-        Self { git, cleanup }
+        Self::with_pr_runner(git, cleanup, Arc::new(SystemPrRunner::default()))
+    }
+
+    pub fn with_pr_runner(
+        git: Arc<dyn GitRunner>,
+        cleanup: Arc<dyn FloorResourceCleanup>,
+        pr: Arc<dyn PrRunner>,
+    ) -> Self {
+        Self { git, cleanup, pr }
     }
 
     pub fn with_pty_manager(pty_manager: Arc<PtyManager>) -> Self {
@@ -343,6 +359,18 @@ impl FloorManager {
             .collect();
 
         Ok(FloorPruneResult { details })
+    }
+
+    pub fn diff(&self, request: &FloorDiffRequest) -> Result<FloorDiffSummary, FloorError> {
+        landing::floor_diff(self.git.as_ref(), request)
+    }
+
+    pub fn merge(&self, request: &FloorMergeRequest) -> Result<FloorMergeResult, FloorError> {
+        landing::floor_merge(self, self.git.as_ref(), request)
+    }
+
+    pub fn open_pr(&self, request: &FloorOpenPrRequest) -> Result<FloorOpenPrResult, FloorError> {
+        landing::floor_open_pr(self.git.as_ref(), self.pr.as_ref(), request)
     }
 }
 
