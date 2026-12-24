@@ -820,12 +820,20 @@ export const useAppStore = create<AppState>((set, get) => {
         const nextMetadata = { ...node.metadata };
         let nodeChanged = false;
         for (const [key, value] of entries) {
+          if (
+            key === '__proto__' ||
+            key === 'constructor' ||
+            key === 'prototype'
+          ) {
+            continue;
+          }
+          const hasOwn = Object.prototype.hasOwnProperty.call(nextMetadata, key);
           if (value === null) {
-            if (key in nextMetadata) {
+            if (hasOwn) {
               delete nextMetadata[key];
               nodeChanged = true;
             }
-          } else if (nextMetadata[key] !== value) {
+          } else if (!hasOwn || nextMetadata[key] !== value) {
             nextMetadata[key] = value;
             nodeChanged = true;
           }

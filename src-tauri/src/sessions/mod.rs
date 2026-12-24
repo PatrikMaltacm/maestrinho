@@ -578,6 +578,7 @@ struct FlushJob {
 /// dirty buffers periodically and on session exit / application shutdown.
 pub struct SessionScrollbackManager {
     inner: Arc<Mutex<ManagerInner>>,
+    io_lock: Arc<Mutex<()>>,
     notify: Arc<Condvar>,
     flusher: Mutex<Option<JoinHandle<()>>>,
 }
@@ -595,9 +596,11 @@ impl SessionScrollbackManager {
             buffers: HashMap::new(),
             stopped: false,
         }));
+        let io_lock = Arc::new(Mutex::new(()));
         let notify = Arc::new(Condvar::new());
         let handle = if start_background_flusher {
             let thread_inner = Arc::clone(&inner);
+            let thread_io_lock = Arc::clone(&io_lock);
             let thread_notify = Arc::clone(&notify);
             thread::Builder::new()
                 .name("session-scrollback-flusher".to_string())
@@ -634,7 +637,7 @@ impl SessionScrollbackManager {
                         };
 
                         if !jobs.is_empty() {
-                            write_and_ack_jobs(&thread_inner, jobs);
+                            write_and_ack_jobs(&thread_inner, &thread_io_lock, jobs);
                         }
                     }
                 })
@@ -645,6 +648,7 @@ impl SessionScrollbackManager {
 
         Self {
             inner,
+            io_lock,
             notify,
             flusher: Mutex::new(handle),
         }
@@ -791,7 +795,7 @@ impl SessionScrollbackManager {
 
         if let Some(job) = flush_job {
             let key = job.key.clone();
-            write_and_ack_jobs(&self.inner, vec![job]);
+            write_and_ack_jobs(&self.inner, &self.io_lock, vec![job]);
             let mut guard = self
                 .inner
                 .lock()
@@ -848,6 +852,11 @@ impl SessionScrollbackManager {
             node_id: node_id.to_string(),
         };
 
+        // Serialize disk deletion with background flushes (strict lock order: io_lock -> inner).
+        let _io_guard = self
+            .io_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         {
             let mut guard = self
                 .inner
@@ -858,6 +867,9 @@ impl SessionScrollbackManager {
                 buffer.dirty = false;
                 buffer.dirty_bytes = 0;
                 buffer.generation = buffer.generation.wrapping_add(1);
+                if buffer.ref_count == 0 {
+                    guard.buffers.remove(&key);
+                }
             }
         }
 
@@ -873,7 +885,7 @@ impl SessionScrollbackManager {
             collect_dirty_jobs(&guard)
         };
         if !jobs.is_empty() {
-            write_and_ack_jobs(&self.inner, jobs);
+            write_and_ack_jobs(&self.inner, &self.io_lock, jobs);
         }
     }
 
@@ -956,27 +968,37 @@ fn collect_dirty_jobs(inner: &ManagerInner) -> Vec<FlushJob> {
         .collect()
 }
 
-fn write_and_ack_jobs(inner: &Arc<Mutex<ManagerInner>>, jobs: Vec<FlushJob>) {
-    let mut acks = Vec::with_capacity(jobs.len());
+fn write_and_ack_jobs(
+    inner: &Arc<Mutex<ManagerInner>>,
+    io_lock: &Arc<Mutex<()>>,
+    jobs: Vec<FlushJob>,
+) {
+    // Hold io_lock while revalidating generation and writing/acking (strict lock order: io_lock -> inner).
+    let _io_guard = io_lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     for job in jobs {
-        let ok = atomic_write_scrollback(&job.project_root, &job.node_id, &job.bytes).is_ok();
-        if ok {
-            acks.push((job.key, job.generation));
+        let should_write = {
+            let guard = inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            matches!(
+                guard.buffers.get(&job.key),
+                Some(buf) if buf.generation == job.generation && buf.dirty
+            )
+        };
+        if !should_write {
+            continue;
         }
-    }
 
-    if acks.is_empty() {
-        return;
-    }
-
-    let mut guard = inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    for (key, gen) in acks {
-        if let Some(buf) = guard.buffers.get_mut(&key) {
-            if buf.generation == gen {
-                buf.dirty = false;
-                buf.dirty_bytes = 0;
-                if buf.ref_count == 0 {
-                    guard.buffers.remove(&key);
+        if atomic_write_scrollback(&job.project_root, &job.node_id, &job.bytes).is_ok() {
+            let mut guard = inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(buf) = guard.buffers.get_mut(&job.key) {
+                if buf.generation == job.generation {
+                    buf.dirty = false;
+                    buf.dirty_bytes = 0;
+                    if buf.ref_count == 0 {
+                        guard.buffers.remove(&job.key);
+                    }
                 }
             }
         }
@@ -1249,5 +1271,73 @@ mod tests {
         let _ = fs::remove_dir(&sessions_junction);
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn stale_flush_job_does_not_resurrect_cleared_scrollback_file() {
+        let root = make_temp_dir("clear-race");
+        let root_str = root.to_string_lossy().into_owned();
+        let manager = SessionScrollbackManager::new(false);
+        let log_path = root.join(".maestrinho").join("sessions").join("node-race.log");
+
+        // Case 1: active session (ref_count > 0) — collect flush job, clear_node, then run write_and_ack_jobs.
+        manager
+            .register_session("sess-race-1", &root_str, "floor-ground", "node-race", vec![])
+            .expect("register session 1");
+        manager.record_output("sess-race-1", b"old output before clear");
+
+        let stale_jobs = {
+            let guard = manager.inner.lock().unwrap_or_else(|p| p.into_inner());
+            collect_dirty_jobs(&guard)
+        };
+        assert_eq!(stale_jobs.len(), 1);
+
+        manager
+            .clear_node(&root_str, "node-race")
+            .expect("clear node while flush job is queued");
+        assert!(!log_path.exists());
+
+        write_and_ack_jobs(&manager.inner, &manager.io_lock, stale_jobs);
+        assert!(
+            !log_path.exists(),
+            "stale flush job must NOT recreate cleared scrollback file"
+        );
+        assert!(manager
+            .read_node(&root_str, "node-race")
+            .expect("read node")
+            .is_none());
+
+        // Case 2: also ensure post-clear new output is NOT overwritten by a stale job from before clear.
+        let stale_jobs_2 = {
+            manager.record_output("sess-race-1", b"stale gen");
+            let guard = manager.inner.lock().unwrap_or_else(|p| p.into_inner());
+            collect_dirty_jobs(&guard)
+        };
+        manager
+            .clear_node(&root_str, "node-race")
+            .expect("clear node before new output");
+        manager.record_output("sess-race-1", b"fresh gen");
+        write_and_ack_jobs(&manager.inner, &manager.io_lock, stale_jobs_2);
+        assert!(!log_path.exists(), "stale pre-clear job must be skipped even after new output");
+
+        // Case 3: unregister clears buffer ref_count to 0; clear_node removes entry so stale job sees None.
+        let stale_jobs_3 = {
+            let guard = manager.inner.lock().unwrap_or_else(|p| p.into_inner());
+            collect_dirty_jobs(&guard)
+        };
+        {
+            let mut guard = manager.inner.lock().unwrap_or_else(|p| p.into_inner());
+            guard.sessions.remove("sess-race-1");
+            if let Some(buf) = guard.buffers.get_mut(&stale_jobs_3[0].key) {
+                buf.ref_count = 0;
+            }
+        }
+        manager
+            .clear_node(&root_str, "node-race")
+            .expect("clear node with ref_count == 0");
+        write_and_ack_jobs(&manager.inner, &manager.io_lock, stale_jobs_3);
+        assert!(!log_path.exists(), "stale job with removed buffer must NOT recreate file");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

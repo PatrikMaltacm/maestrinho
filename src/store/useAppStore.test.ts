@@ -1187,6 +1187,21 @@ describe('useAppStore', () => {
     await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
     expect(mockedSave).toHaveBeenCalledTimes(1);
 
+    // Regressao: ignora chaves de prototype pollution e nao trata propriedade herdada (toString) como propria
+    const maliciousPatch = JSON.parse(
+      '{"__proto__":"evil","constructor":"evil","prototype":"evil","toString":null}',
+    ) as Record<string, string | null>;
+    useAppStore.getState().updateCanvasNodeMetadata('n-ground-1', maliciousPatch);
+    const afterMalicious =
+      useAppStore.getState().workspace?.floors[0]?.nodes[0]?.metadata ?? {};
+    expect(afterMalicious).toEqual({ providerId: 'agy' });
+    expect(Object.prototype.hasOwnProperty.call(afterMalicious, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(afterMalicious, 'constructor')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(afterMalicious, 'prototype')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(afterMalicious, 'toString')).toBe(false);
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
+    expect(mockedSave).toHaveBeenCalledTimes(1);
+
     // removeCanvasNode clears scrollback
     useAppStore.getState().removeCanvasNode('n-ground-1');
     expect(mockedClearScrollback).toHaveBeenCalledWith(
