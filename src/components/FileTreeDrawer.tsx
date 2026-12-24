@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -10,6 +9,7 @@ import {
   formatFileSize,
   formatFileTreeError,
   getParentDir,
+  isFileTreeError,
   listFileTreeDir,
   onFileTreeChanged,
   readFilePreview,
@@ -27,6 +27,8 @@ import {
   FolderOpenIcon,
   RefreshIcon,
 } from './Icons';
+
+let nextFileTreeWatchSeq = 0;
 
 interface FileTreeDrawerProps {
   floorId: string;
@@ -48,7 +50,9 @@ function FileTreeDrawerContent({
   floorRoot,
   onClose,
 }: FileTreeDrawerProps) {
-  const watchId = useMemo(() => `filetree-${floorId}`, [floorId]);
+  const [watchId] = useState(
+    () => `filetree-${floorId}-${++nextFileTreeWatchSeq}`,
+  );
   const [showHidden, setShowHidden] = useState(false);
   const [filterText, setFilterText] = useState('');
   const [childrenByDir, setChildrenByDir] = useState<
@@ -173,31 +177,53 @@ function FileTreeDrawerContent({
     const seq = ++listSeqRef.current;
     let cancelled = false;
     const dirsToLoad = ['', ...Array.from(expandedDirsRef.current)];
-    Promise.all(
+    Promise.allSettled(
       dirsToLoad.map(async (relDir) => ({
         relDir,
         entries: await listFileTreeDir(floorRoot, relDir || null, showHidden),
       })),
-    )
-      .then((results) => {
-        if (cancelled || !mountedRef.current || seq !== listSeqRef.current) {
-          return;
+    ).then((results) => {
+      if (cancelled || !mountedRef.current || seq !== listSeqRef.current) {
+        return;
+      }
+      const nextMap: Record<string, FileTreeEntry[]> = {};
+      const removedDirs = new Set<string>();
+      let firstError: string | null = null;
+
+      results.forEach((result, index) => {
+        const relDir = dirsToLoad[index] ?? '';
+        if (result.status === 'fulfilled') {
+          nextMap[result.value.relDir] = result.value.entries;
+        } else {
+          if (isFileTreeError(result.reason) && result.reason.code === 'notFound') {
+            if (relDir !== '') {
+              removedDirs.add(relDir);
+            }
+          } else if (firstError === null) {
+            firstError = formatFileTreeError(result.reason);
+          }
         }
-        const nextMap: Record<string, FileTreeEntry[]> = {};
-        for (const item of results) {
-          nextMap[item.relDir] = item.entries;
-        }
-        setChildrenByDir(nextMap);
-        setTreeError(null);
-        setLoadingDirs(new Set());
-      })
-      .catch((err: unknown) => {
-        if (cancelled || !mountedRef.current || seq !== listSeqRef.current) {
-          return;
-        }
-        setTreeError(formatFileTreeError(err));
-        setLoadingDirs(new Set());
       });
+
+      setChildrenByDir((prev) => {
+        const merged = { ...prev, ...nextMap };
+        for (const removed of removedDirs) {
+          delete merged[removed];
+        }
+        return merged;
+      });
+      if (removedDirs.size > 0) {
+        setExpandedDirs((prev) => {
+          const next = new Set(prev);
+          for (const removed of removedDirs) {
+            next.delete(removed);
+          }
+          return next;
+        });
+      }
+      setTreeError(firstError);
+      setLoadingDirs(new Set());
+    });
     return () => {
       cancelled = true;
     };
@@ -244,14 +270,18 @@ function FileTreeDrawerContent({
             void loadPreview(currentSelected);
           }
         });
-        if (!active) {
+        if (!active || !mountedRef.current) {
           unlisten();
           return;
         }
         await watchFileTree(watchId, floorId, floorRoot);
-        if (active && mountedRef.current) {
-          setSyncState('live');
+        if (!active || !mountedRef.current) {
+          void unwatchFileTree(watchId).catch(() => {
+            // Ignore teardown failures outside Tauri runtime.
+          });
+          return;
         }
+        setSyncState('live');
       } catch {
         if (active && mountedRef.current) {
           setSyncState('offline');

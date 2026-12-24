@@ -299,22 +299,23 @@ pub fn filetree_list_dir(
             (is_dir, if is_dir { 0 } else { meta.len() }, has_children)
         } else {
             let is_dir = sym_meta.is_dir();
-            let has_children =
-                is_dir && dir_has_visible_children(&entry_path, &rel_path, show_hidden);
-            (is_dir, if is_dir { 0 } else { sym_meta.len() }, has_children)
-        };
-
-        // On Windows, NTFS directory junctions may not report `is_symlink()` in all Rust versions.
-        #[cfg(windows)]
-        {
-            if is_dir {
-                if let Ok(canon) = fs::canonicalize(&entry_path) {
+            // On Windows, NTFS directory junctions may not report `is_symlink()` in all Rust versions.
+            // Validate canonical containment BEFORE calling `read_dir` on the child directory.
+            #[cfg(windows)]
+            {
+                if is_dir {
+                    let Ok(canon) = fs::canonicalize(&entry_path) else {
+                        continue;
+                    };
                     if !canon.starts_with(&canonical_root) {
                         continue;
                     }
                 }
             }
-        }
+            let has_children =
+                is_dir && dir_has_visible_children(&entry_path, &rel_path, show_hidden);
+            (is_dir, if is_dir { 0 } else { sym_meta.len() }, has_children)
+        };
 
         let extension = if is_dir {
             None

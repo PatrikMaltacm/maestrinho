@@ -137,9 +137,11 @@ describe('FileTreeDrawer', () => {
     expect(screen.queryByText('app.ts')).toBeNull();
 
     // Cleanup unwatch & unlisten on unmount
+    const firstWatchId = mockedWatch.mock.calls[0]?.[0];
+    expect(firstWatchId).toMatch(/^filetree-floor-ground-\d+$/);
     unmount();
     expect(unlistenSpy).toHaveBeenCalledTimes(1);
-    expect(mockedUnwatch).toHaveBeenCalledWith('filetree-floor-ground');
+    expect(mockedUnwatch).toHaveBeenCalledWith(firstWatchId);
   });
 
   it('sincroniza apenas diretorios afetados via evento filetree:changed e exibe aviso de binario', async () => {
@@ -179,9 +181,12 @@ describe('FileTreeDrawer', () => {
       },
     ]);
 
+    const activeWatchId = mockedWatch.mock.calls[0]?.[0] ?? '';
+    expect(activeWatchId).toMatch(/^filetree-floor-1-\d+$/);
+
     // Trigger event for root file; collapsed `src` must NOT be reloaded.
     emitChanged?.({
-      watchId: 'filetree-floor-1',
+      watchId: activeWatchId,
       floorId: 'floor-1',
       changedPaths: ['logo.png', 'src/nested/ignored-collapsed.ts'],
     });
@@ -208,8 +213,13 @@ describe('FileTreeDrawer', () => {
     );
 
     await waitFor(() => {
-      expect(mockedWatch).toHaveBeenCalledWith('filetree-floor-a', 'floor-a', 'D:/repo');
+      expect(mockedWatch).toHaveBeenCalledWith(
+        expect.stringMatching(/^filetree-floor-a-\d+$/),
+        'floor-a',
+        'D:/repo',
+      );
     });
+    const watchIdA = mockedWatch.mock.calls[0]?.[0];
 
     rerender(
       <FileTreeDrawer
@@ -220,12 +230,96 @@ describe('FileTreeDrawer', () => {
     );
 
     await waitFor(() => {
-      expect(mockedUnwatch).toHaveBeenCalledWith('filetree-floor-a');
+      expect(mockedUnwatch).toHaveBeenCalledWith(watchIdA);
       expect(mockedWatch).toHaveBeenCalledWith(
-        'filetree-floor-b',
+        expect.stringMatching(/^filetree-floor-b-\d+$/),
         'floor-b',
         'D:/repo/.worktrees/b',
       );
     });
+  });
+
+  it('chama unwatch apos watchFileTree resolver se desmontado em voo', async () => {
+    let resolveWatch!: () => void;
+    mockedWatch.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveWatch = resolve;
+        }),
+    );
+
+    const { unmount } = render(
+      <FileTreeDrawer
+        floorId="floor-race"
+        floorRoot="D:/repo"
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockedWatch).toHaveBeenCalledTimes(1);
+    });
+    const pendingWatchId = mockedWatch.mock.calls[0]?.[0];
+    expect(pendingWatchId).toMatch(/^filetree-floor-race-\d+$/);
+
+    // Unmount before watchFileTree resolves.
+    unmount();
+    const unwatchCallsBeforeResolve = mockedUnwatch.mock.calls.length;
+
+    resolveWatch();
+    await waitFor(() => {
+      expect(mockedUnwatch.mock.calls.length).toBeGreaterThan(
+        unwatchCallsBeforeResolve,
+      );
+    });
+    expect(mockedUnwatch).toHaveBeenLastCalledWith(pendingWatchId);
+  });
+
+  it('preserva raiz e remove apenas diretorio notFound ao alternar showHidden', async () => {
+    render(
+      <FileTreeDrawer
+        floorId="floor-hidden"
+        floorRoot="D:/repo"
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('src')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'src' }));
+    await waitFor(() => {
+      expect(screen.getByText('app.ts')).toBeTruthy();
+    });
+
+    mockedListDir.mockImplementation(async (_root, rel, hidden) => {
+      if (!rel) {
+        return hidden
+          ? [
+              {
+                name: '.env',
+                relativePath: '.env',
+                isDir: false,
+                size: 10,
+                extension: 'env',
+                hasChildren: false,
+              },
+              rootEntries[1]!,
+            ]
+          : rootEntries;
+      }
+      if (rel === 'src') {
+        throw { code: 'notFound', message: 'diretório removido' };
+      }
+      return [];
+    });
+
+    fireEvent.click(screen.getByLabelText(/Mostrar arquivos ocultos/i));
+    await waitFor(() => {
+      expect(screen.getByText('.env')).toBeTruthy();
+    });
+    expect(screen.getByText('README.md')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

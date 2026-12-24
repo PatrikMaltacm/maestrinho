@@ -103,9 +103,13 @@ impl FileTreeWatcherManager {
         floor_root: &str,
         sink: Arc<dyn FileTreeEventSink>,
     ) -> Result<(), FileTreeError> {
-        if watch_id.trim().is_empty() || floor_id.trim().is_empty() {
+        if watch_id.trim().is_empty()
+            || floor_id.trim().is_empty()
+            || watch_id.contains('\0')
+            || floor_id.contains('\0')
+        {
             return Err(FileTreeError::InvalidPath(
-                "watchId e floorId não podem ser vazios".to_string(),
+                "watchId e floorId não podem ser vazios nem conter byte nulo".to_string(),
             ));
         }
 
@@ -210,7 +214,8 @@ impl FileTreeWatcherManager {
                 FileTreeError::WatcherFailed(format!("falha ao iniciar thread do watcher: {err}"))
             })?;
 
-        self.entries
+        let previous = self
+            .entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(
@@ -221,6 +226,9 @@ impl FileTreeWatcherManager {
                     _watcher: Some(watcher),
                 },
             );
+        if let Some(prev) = previous {
+            prev.stop();
+        }
 
         Ok(())
     }
@@ -425,6 +433,48 @@ mod tests {
         // Floor cleanup releases watcher immediately.
         let cleanup = FileTreeFloorCleanup::new(Arc::clone(&watcher));
         cleanup.cleanup_floor("floor-wt-1").expect("cleanup floor");
+        assert_eq!(watcher.active_count(), 0);
+    }
+
+    #[test]
+    fn rejects_null_bytes_and_stops_previous_entry_on_rewatch() {
+        let dir = TempDirGuard::new("rewatch");
+        let root = dir.path();
+        let root_str = root.to_string_lossy().into_owned();
+        let watcher = Arc::new(FileTreeWatcherManager::new(Duration::from_millis(100)));
+        let sink = Arc::new(RecordingSink::default());
+
+        assert!(matches!(
+            watcher.watch(
+                "bad\0id".to_string(),
+                "floor-1".to_string(),
+                &root_str,
+                sink.clone()
+            ),
+            Err(FileTreeError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            watcher.watch(
+                "ok-id".to_string(),
+                "floor\0bad".to_string(),
+                &root_str,
+                sink.clone()
+            ),
+            Err(FileTreeError::InvalidPath(_))
+        ));
+        assert_eq!(watcher.active_count(), 0);
+
+        watcher
+            .watch("same".to_string(), "floor-1".to_string(), &root_str, sink.clone())
+            .expect("first watch");
+        assert_eq!(watcher.active_count(), 1);
+
+        watcher
+            .watch("same".to_string(), "floor-2".to_string(), &root_str, sink)
+            .expect("rewatch same id");
+        assert_eq!(watcher.active_count(), 1);
+        assert_eq!(watcher.unwatch_by_floor("floor-1"), 0);
+        assert_eq!(watcher.unwatch_by_floor("floor-2"), 1);
         assert_eq!(watcher.active_count(), 0);
     }
 }
