@@ -42,6 +42,10 @@ import {
 } from '../lib/projectsClient';
 import { validateRoleId } from '../lib/rolesClient';
 import {
+  cleanupOrphanSessions,
+  clearSessionScrollback,
+} from '../lib/sessionsClient';
+import {
   openWorkspace,
   pickProjectRoot,
   saveWorkspace,
@@ -162,6 +166,10 @@ interface AppState {
     nodeId: string,
     roleId: string | null,
   ) => { ok: boolean; error?: string };
+  updateCanvasNodeMetadata: (
+    nodeId: string,
+    patch: Record<string, string | null>,
+  ) => void;
   moveCanvasNode: (nodeId: string, x: number, y: number) => void;
   resizeCanvasNode: (nodeId: string, width: number, height: number) => void;
   removeCanvasNode: (nodeId: string) => void;
@@ -297,6 +305,12 @@ export const useAppStore = create<AppState>((set, get) => {
         brokerSnapshot: null,
       });
       void get().refreshProviders();
+      const allNodeIds = workspace.floors.flatMap((floor) =>
+        floor.nodes.map((node) => node.id),
+      );
+      void cleanupOrphanSessions(workspace.projectRoot, allNodeIds).catch(
+        () => undefined,
+      );
       return { ok: true, seq, workspace };
     } catch (err) {
       if (seq === projectSwitchSeq) {
@@ -787,6 +801,70 @@ export const useAppStore = create<AppState>((set, get) => {
     return { ok: true };
   },
 
+  updateCanvasNodeMetadata: (nodeId, patch) => {
+    const workspace = get().workspace;
+    if (!workspace) {
+      return;
+    }
+    const entries = Object.entries(patch);
+    if (entries.length === 0) {
+      return;
+    }
+    let changed = false;
+    const floors = workspace.floors.map((floor) => {
+      let floorChanged = false;
+      const nodes = floor.nodes.map((node) => {
+        if (node.id !== nodeId) {
+          return node;
+        }
+        const nextMetadata = { ...node.metadata };
+        let nodeChanged = false;
+        for (const [key, value] of entries) {
+          if (
+            key === '__proto__' ||
+            key === 'constructor' ||
+            key === 'prototype'
+          ) {
+            continue;
+          }
+          const hasOwn = Object.prototype.hasOwnProperty.call(nextMetadata, key);
+          if (value === null) {
+            if (hasOwn) {
+              delete nextMetadata[key];
+              nodeChanged = true;
+            }
+          } else if (!hasOwn || nextMetadata[key] !== value) {
+            nextMetadata[key] = value;
+            nodeChanged = true;
+          }
+        }
+        if (!nodeChanged) {
+          return node;
+        }
+        floorChanged = true;
+        return { ...node, metadata: nextMetadata };
+      });
+      if (!floorChanged) {
+        return floor;
+      }
+      changed = true;
+      return { ...floor, nodes };
+    });
+    if (!changed) {
+      return;
+    }
+    const updated: Workspace = {
+      ...workspace,
+      floors,
+      updatedAt: new Date().toISOString(),
+    };
+    set({ workspace: updated });
+    scheduleDebouncedSave(get, {
+      workspaceId: updated.id,
+      projectRoot: updated.projectRoot,
+    });
+  },
+
   moveCanvasNode: (nodeId, x, y) => {
     const workspace = get().workspace;
     if (!workspace) {
@@ -832,6 +910,9 @@ export const useAppStore = create<AppState>((set, get) => {
       return;
     }
     terminalSessions.destroySession(nodeId);
+    void clearSessionScrollback(workspace.projectRoot, nodeId).catch(
+      () => undefined,
+    );
     const activeFloor = workspace.floors.find(
       (floor) => floor.id === workspace.activeFloorId,
     );
@@ -1652,6 +1733,11 @@ export const useAppStore = create<AppState>((set, get) => {
       return false;
     }
     terminalSessions.destroyFloorSessions(target.id);
+    for (const removedNode of target.nodes) {
+      void clearSessionScrollback(workspace.projectRoot, removedNode.id).catch(
+        () => undefined,
+      );
+    }
 
     const remaining = workspace.floors.filter((f) => f.id !== target.id);
     const nextActiveId =
@@ -1746,6 +1832,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
     cancelPendingWorkspaceSave();
     terminalSessions.destroyFloorSessions(target.id);
+    for (const removedNode of target.nodes) {
+      void clearSessionScrollback(originProjectRoot, removedNode.id).catch(
+        () => undefined,
+      );
+    }
 
     const remaining = workspace.floors.filter((f) => f.id !== target.id);
     const nextActiveId =

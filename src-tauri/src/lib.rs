@@ -9,6 +9,7 @@ pub mod projects;
 pub mod providers;
 pub mod pty;
 pub mod roles;
+pub mod sessions;
 pub mod skills;
 
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,7 @@ fn health_check() -> &'static str {
 pub fn run() {
     let _ = skills::install_maestrinho_skill_for_current_user();
     let pty_manager = Arc::new(pty::PtyManager::default());
+    let session_scrollback = Arc::new(sessions::SessionScrollbackManager::default());
     let note_watcher_manager = Arc::new(notes::NoteWatcherManager::default());
     let filetree_watcher_manager = Arc::new(filetree::FileTreeWatcherManager::default());
     let message_broker = Arc::new(broker::MessageBroker::default());
@@ -35,13 +37,17 @@ pub fn run() {
     ));
     let exit_broker = Arc::clone(&message_broker);
     let exit_wakeup = Arc::clone(&wakeup_dispatcher);
+    let exit_scrollback = Arc::clone(&session_scrollback);
     pty_manager.set_on_session_exit(Arc::new(move |session_id| {
+        exit_scrollback.unregister_session(session_id);
         exit_wakeup.clear_session(session_id);
         exit_broker.revoke_by_session(session_id);
     }));
     let output_wakeup = Arc::clone(&wakeup_dispatcher);
+    let output_scrollback = Arc::clone(&session_scrollback);
     pty_manager.set_on_session_output(Arc::new(move |session_id, bytes| {
         output_wakeup.record_output(session_id, bytes, std::time::Instant::now());
+        output_scrollback.record_output(session_id, bytes);
     }));
     let broker_server = broker::transport::BrokerServer::start(Arc::clone(&message_broker)).ok();
     let broker_server_state = Arc::new(Mutex::new(broker_server));
@@ -67,6 +73,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(pty_manager)
+        .manage(session_scrollback)
         .manage(note_watcher_manager)
         .manage(filetree_watcher_manager)
         .manage(message_broker)
@@ -91,6 +98,10 @@ pub fn run() {
             commands::provider_check_status,
             commands::provider_resolve_launch,
             commands::provider_resolve_login,
+            commands::provider_list_agy_conversations,
+            commands::session_read_scrollback,
+            commands::session_clear_scrollback,
+            commands::session_cleanup_orphans,
             commands::floor_list,
             commands::floor_create,
             commands::floor_remove,
@@ -140,6 +151,8 @@ pub fn run() {
             filetree_watchers.unwatch_all();
             let manager = app_handle.state::<Arc<pty::PtyManager>>();
             let _ = manager.kill_all();
+            let scrollback = app_handle.state::<Arc<sessions::SessionScrollbackManager>>();
+            scrollback.stop();
         }
     });
 }
