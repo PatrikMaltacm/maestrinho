@@ -16,6 +16,9 @@ import {
 } from './terminalSizing';
 
 export const RESIZE_DEBOUNCE_MS = 140;
+export const RESUME_FAST_EXIT_MS = 6000;
+export const RESUME_FALLBACK_NOTICE =
+  '\r\n\x1b[33m[sessão anterior indisponível; iniciando nova conversa]\x1b[0m\r\n';
 const MAX_PENDING_INPUT_CHUNKS = 64;
 
 export type TerminalLifecycleState = 'idle' | 'starting' | 'running' | 'exited' | 'error';
@@ -34,6 +37,8 @@ export interface TerminalLike {
   write: (data: string | Uint8Array) => void;
   resize: (cols: number, rows: number) => void;
   refresh: (start: number, end: number) => void;
+  reset?: () => void;
+  clear?: () => void;
   focus: () => void;
   onData: (listener: (data: string) => void) => { dispose: () => void };
   dispose: () => void;
@@ -55,6 +60,28 @@ export interface TerminalPtyApi {
   kill: (id: string) => Promise<void>;
 }
 
+export interface ResumeOptions {
+  /** Whether the initial launch request attempts to resume a prior provider session. */
+  hasResumeSessionId: boolean;
+  /** Clears persisted `metadata.providerSessionId` when fallback triggers. */
+  onClearResumeSessionId: () => void;
+  /** Builds a clean launch request without `resumeSessionId`. */
+  buildFreshRequest: () => Promise<PtySpawnRequest>;
+}
+
+export interface StartSessionOptions {
+  /** Reads saved scrollback before spawning (restored at most once per session). */
+  loadScrollback?: () => Promise<string | null>;
+  /** Automatic one-shot fallback when resuming a stale/missing provider session. */
+  resume?: ResumeOptions;
+}
+
+export interface ResetSessionOptions {
+  clearScrollback?: () => Promise<void>;
+  onClearResumeSessionId?: () => void;
+  buildRequest: () => Promise<PtySpawnRequest>;
+}
+
 export interface TerminalSession {
   nodeId: string;
   floorId: string;
@@ -68,6 +95,9 @@ export interface TerminalSession {
   lastCols: number;
   lastRows: number;
   spawnEpoch: number;
+  scrollbackRestored: boolean;
+  resumeFallbackUsed: boolean;
+  spawnedAtMs: number | null;
   opened: boolean;
   webglDisabled: boolean;
   resizeTimer: ReturnType<typeof setTimeout> | null;
@@ -153,15 +183,21 @@ export class TerminalSessionManager {
     fitAddon: FitAddonLike;
   };
   private readonly resizeDebounceMs: number;
+  private readonly resumeFastExitMs: number;
+  private readonly now: () => number;
 
   constructor(options?: {
     ptyApi?: TerminalPtyApi;
     createTerminal?: () => { terminal: TerminalLike; fitAddon: FitAddonLike };
     resizeDebounceMs?: number;
+    resumeFastExitMs?: number;
+    now?: () => number;
   }) {
     this.ptyApi = options?.ptyApi ?? defaultPtyApi;
     this.createTerminal = options?.createTerminal ?? createDefaultTerminalPair;
     this.resizeDebounceMs = options?.resizeDebounceMs ?? RESIZE_DEBOUNCE_MS;
+    this.resumeFastExitMs = options?.resumeFastExitMs ?? RESUME_FAST_EXIT_MS;
+    this.now = options?.now ?? (() => Date.now());
   }
 
   getOrCreate(nodeId: string, floorId: string): TerminalSession {
@@ -187,6 +223,9 @@ export class TerminalSessionManager {
       lastCols: 0,
       lastRows: 0,
       spawnEpoch: 0,
+      scrollbackRestored: false,
+      resumeFallbackUsed: false,
+      spawnedAtMs: null,
       opened: false,
       webglDisabled: false,
       resizeTimer: null,
@@ -256,12 +295,13 @@ export class TerminalSessionManager {
     nodeId: string,
     floorId: string,
     buildRequest: () => Promise<PtySpawnRequest>,
+    options?: StartSessionOptions,
   ): Promise<void> {
     const session = this.getOrCreate(nodeId, floorId);
     if (session.status === 'starting' || session.status === 'running') {
       return;
     }
-    await this.spawnIntoSession(session, buildRequest);
+    await this.spawnIntoSession(session, buildRequest, options, true);
   }
 
   private isCurrent(session: TerminalSession, epoch: number): boolean {
@@ -275,6 +315,7 @@ export class TerminalSessionManager {
     nodeId: string,
     floorId: string,
     buildRequest: () => Promise<PtySpawnRequest>,
+    options?: Omit<StartSessionOptions, 'loadScrollback'>,
   ): Promise<void> {
     const session = this.getOrCreate(nodeId, floorId);
     const epoch = ++session.spawnEpoch;
@@ -290,21 +331,87 @@ export class TerminalSessionManager {
     session.pendingInput = [];
     session.lastCols = 0;
     session.lastRows = 0;
-    await this.spawnIntoSession(session, buildRequest);
+    session.resumeFallbackUsed = false;
+    await this.spawnIntoSession(session, buildRequest, options, true);
+  }
+
+  /**
+   * Starts a brand-new conversation: kills the active PTY, clears the xterm buffer,
+   * clears persisted scrollback, clears `metadata.providerSessionId`, and relaunches cleanly.
+   */
+  async resetSession(
+    nodeId: string,
+    floorId: string,
+    options: ResetSessionOptions,
+  ): Promise<void> {
+    const session = this.getOrCreate(nodeId, floorId);
+    const epoch = ++session.spawnEpoch;
+    session.scrollbackRestored = true;
+    session.resumeFallbackUsed = false;
+    session.spawnedAtMs = null;
+
+    if (session.sessionId) {
+      const oldId = session.sessionId;
+      session.sessionId = null;
+      await this.ptyApi.kill(oldId).catch(() => undefined);
+    }
+    if (!this.isCurrent(session, epoch)) {
+      return;
+    }
+
+    this.clearResizeTimer(session);
+    session.pendingInput = [];
+    session.lastCols = 0;
+    session.lastRows = 0;
+
+    try {
+      if (typeof session.terminal.reset === 'function') {
+        session.terminal.reset();
+      } else if (typeof session.terminal.clear === 'function') {
+        session.terminal.clear();
+      }
+    } catch {
+      // Ignore terminal reset errors while disposing.
+    }
+
+    await options.clearScrollback?.().catch(() => undefined);
+    if (!this.isCurrent(session, epoch)) {
+      return;
+    }
+
+    options.onClearResumeSessionId?.();
+    await this.spawnIntoSession(session, options.buildRequest, undefined, false);
   }
 
   private async spawnIntoSession(
     session: TerminalSession,
     buildRequest: () => Promise<PtySpawnRequest>,
+    options?: StartSessionOptions,
+    allowResumeFallback = false,
   ): Promise<void> {
     const epoch = ++session.spawnEpoch;
+    const resume = options?.resume;
     session.pendingInput = [];
     session.status = 'starting';
     session.error = null;
     session.exitCode = null;
+    session.spawnedAtMs = null;
     emit(session);
 
     try {
+      if (options?.loadScrollback && !session.scrollbackRestored) {
+        const saved = await options.loadScrollback().catch(() => null);
+        if (!this.isCurrent(session, epoch)) {
+          return;
+        }
+        if (!session.scrollbackRestored) {
+          session.scrollbackRestored = true;
+          if (saved && saved.length > 0) {
+            session.terminal.write(saved);
+          }
+        }
+      }
+
       const request = await buildRequest();
       if (!this.isCurrent(session, epoch)) {
         return;
@@ -317,9 +424,36 @@ export class TerminalSessionManager {
         if (frame.type === 'data') {
           session.terminal.write(frame.bytes);
         } else {
+          const elapsedMs =
+            session.spawnedAtMs !== null
+              ? this.now() - session.spawnedAtMs
+              : Number.POSITIVE_INFINITY;
+          if (
+            allowResumeFallback &&
+            resume?.hasResumeSessionId &&
+            !session.resumeFallbackUsed &&
+            frame.event.exitCode !== null &&
+            frame.event.exitCode !== 0 &&
+            elapsedMs < this.resumeFastExitMs
+          ) {
+            session.resumeFallbackUsed = true;
+            session.sessionId = null;
+            this.clearResizeTimer(session);
+            session.terminal.write(RESUME_FALLBACK_NOTICE);
+            resume.onClearResumeSessionId();
+            void this.spawnIntoSession(
+              session,
+              resume.buildFreshRequest,
+              undefined,
+              false,
+            );
+            return;
+          }
+
           session.status = 'exited';
           session.exitCode = frame.event.exitCode;
           session.sessionId = null;
+          session.spawnedAtMs = null;
           this.clearResizeTimer(session);
           const codeLabel =
             frame.event.exitCode !== null ? frame.event.exitCode : '?';
@@ -340,6 +474,7 @@ export class TerminalSessionManager {
       session.status = 'running';
       session.lastCols = response.cols;
       session.lastRows = response.rows;
+      session.spawnedAtMs = this.now();
       emit(session);
 
       if (session.pendingInput.length > 0) {
@@ -360,6 +495,24 @@ export class TerminalSessionManager {
       if (!this.isCurrent(session, epoch)) {
         return;
       }
+      if (
+        allowResumeFallback &&
+        resume?.hasResumeSessionId &&
+        !session.resumeFallbackUsed
+      ) {
+        session.resumeFallbackUsed = true;
+        session.pendingInput = [];
+        session.terminal.write(RESUME_FALLBACK_NOTICE);
+        resume.onClearResumeSessionId();
+        await this.spawnIntoSession(
+          session,
+          resume.buildFreshRequest,
+          undefined,
+          false,
+        );
+        return;
+      }
+
       session.pendingInput = [];
       session.status = 'error';
       session.error = formatError(err);

@@ -248,6 +248,7 @@ mod tests {
                 &floor_str,
                 &LaunchOptions {
                     model: Some("gemini-2.5-pro".to_string()),
+                    resume_session_id: None,
                     extra_args: vec!["--verbose".to_string()],
                     env: BTreeMap::new(),
                 },
@@ -264,6 +265,7 @@ mod tests {
                 &floor_str,
                 &LaunchOptions {
                     model: Some("--danger".to_string()),
+                    resume_session_id: None,
                     extra_args: Vec::new(),
                     env: BTreeMap::new(),
                 },
@@ -602,6 +604,7 @@ mod tests {
                 &floor_str,
                 &LaunchOptions {
                     model: Some("claude-sonnet-4-5".to_string()),
+                    resume_session_id: None,
                     extra_args: vec!["--print".to_string()],
                     env: custom_env.clone(),
                 },
@@ -620,6 +623,7 @@ mod tests {
                 &floor_str,
                 &LaunchOptions {
                     model: Some("anthropic/claude-sonnet-4-5".to_string()),
+                    resume_session_id: None,
                     extra_args: Vec::new(),
                     env: BTreeMap::new(),
                 },
@@ -665,6 +669,7 @@ mod tests {
                 &floor_str,
                 &LaunchOptions {
                     model: Some(bad_model.to_string()),
+                    resume_session_id: None,
                     extra_args: Vec::new(),
                     env: BTreeMap::new(),
                 },
@@ -681,6 +686,7 @@ mod tests {
                 &floor_str,
                 &LaunchOptions {
                     model: None,
+                    resume_session_id: None,
                     extra_args: vec!["--flag\0bad".to_string()],
                     env: BTreeMap::new(),
                 },
@@ -696,6 +702,7 @@ mod tests {
                 &floor_str,
                 &LaunchOptions {
                     model: None,
+                    resume_session_id: None,
                     extra_args: Vec::new(),
                     env: bad_env,
                 },
@@ -819,6 +826,7 @@ mod tests {
                 &floor_str,
                 &LaunchOptions {
                     model: Some("claude-sonnet-4-5".to_string()),
+                    resume_session_id: None,
                     extra_args: vec!["--verbose".to_string()],
                     env: BTreeMap::new(),
                 },
@@ -841,6 +849,7 @@ mod tests {
                 &floor_str,
                 &LaunchOptions {
                     model: None,
+                    resume_session_id: None,
                     extra_args: vec![bad_arg.to_string()],
                     env: BTreeMap::new(),
                 },
@@ -852,5 +861,227 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&floor_dir);
+    }
+
+    #[test]
+    fn resume_session_id_builds_separate_argv_for_all_providers_and_shell_ignores_it() {
+        let floor_dir = make_temp_floor_dir("resume-args");
+        let floor_str = floor_dir.to_string_lossy().into_owned();
+        let bin_dir = r"C:\bin";
+        let env = Arc::new(
+            MockEnv::new()
+                .with_var("PATH", bin_dir)
+                .with_file(PathBuf::from(bin_dir).join("agy.exe"))
+                .with_file(PathBuf::from(bin_dir).join("claude.exe"))
+                .with_file(PathBuf::from(bin_dir).join("codex.exe"))
+                .with_file(PathBuf::from(bin_dir).join("gemini.exe"))
+                .with_file(PathBuf::from(bin_dir).join("opencode.exe"))
+                .with_file(PathBuf::from(bin_dir).join("pwsh.exe")),
+        );
+        let probe = Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0))));
+
+        let opts = LaunchOptions {
+            model: Some("default-model".to_string()),
+            resume_session_id: Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
+            extra_args: vec!["--extra".to_string()],
+            env: BTreeMap::new(),
+        };
+
+        let agy = AgyProvider::new(env.clone(), probe.clone(), Duration::from_secs(1), true);
+        assert_eq!(
+            agy.resolve_launch(&floor_str, &opts).expect("agy resume").args,
+            vec![
+                "--resume",
+                "550e8400-e29b-41d4-a716-446655440000",
+                "--model",
+                "default-model",
+                "--extra",
+            ]
+        );
+
+        let claude = CliProvider::claude_code(env.clone(), probe.clone(), Duration::from_secs(1), true);
+        assert_eq!(
+            claude.resolve_launch(&floor_str, &opts).expect("claude resume").args,
+            vec![
+                "--model",
+                "default-model",
+                "--resume",
+                "550e8400-e29b-41d4-a716-446655440000",
+                "--extra",
+            ]
+        );
+
+        let codex = CliProvider::codex(env.clone(), probe.clone(), Duration::from_secs(1), true);
+        assert_eq!(
+            codex.resolve_launch(&floor_str, &opts).expect("codex resume").args,
+            vec![
+                "resume",
+                "550e8400-e29b-41d4-a716-446655440000",
+                "--model",
+                "default-model",
+                "--extra",
+            ]
+        );
+
+        let gemini = CliProvider::gemini_cli(env.clone(), probe.clone(), Duration::from_secs(1), true);
+        assert_eq!(
+            gemini.resolve_launch(&floor_str, &opts).expect("gemini resume").args,
+            vec![
+                "--model",
+                "default-model",
+                "--resume",
+                "550e8400-e29b-41d4-a716-446655440000",
+                "--extra",
+            ]
+        );
+
+        let opencode = CliProvider::open_code(env.clone(), probe, Duration::from_secs(1), true);
+        assert_eq!(
+            opencode.resolve_launch(&floor_str, &opts).expect("opencode resume").args,
+            vec![
+                "--model",
+                "default-model",
+                "--session",
+                "550e8400-e29b-41d4-a716-446655440000",
+                "--extra",
+            ]
+        );
+
+        // Shell ignores resume_session_id gracefully.
+        let shell = ShellProvider::new(env, true);
+        let shell_spec = shell
+            .resolve_launch(
+                &floor_str,
+                &LaunchOptions {
+                    model: None,
+                    resume_session_id: Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
+                    extra_args: Vec::new(),
+                    env: BTreeMap::new(),
+                },
+            )
+            .expect("shell ignores resume_session_id");
+        assert!(shell_spec.args.is_empty());
+
+        // Reject malicious resume_session_id values across agy and CLI providers.
+        for bad_id in [
+            "",
+            "--evil",
+            "-r",
+            "id with space",
+            "id\0null",
+            "id\nnewline",
+            "id&calc.exe",
+            "id|whoami",
+            "%PATH%",
+            "!SECRET!",
+            "id^x",
+            "\"quoted\"",
+        ] {
+            let bad_opts = LaunchOptions {
+                model: None,
+                resume_session_id: Some(bad_id.to_string()),
+                extra_args: Vec::new(),
+                env: BTreeMap::new(),
+            };
+            assert!(
+                matches!(
+                    agy.resolve_launch(&floor_str, &bad_opts),
+                    Err(ProviderError::InvalidOption(_))
+                ),
+                "expected agy InvalidOption for resume_session_id={bad_id:?}"
+            );
+            assert!(
+                matches!(
+                    claude.resolve_launch(&floor_str, &bad_opts),
+                    Err(ProviderError::InvalidOption(_))
+                ),
+                "expected claude InvalidOption for resume_session_id={bad_id:?}"
+            );
+            assert!(
+                matches!(
+                    codex.resolve_launch(&floor_str, &bad_opts),
+                    Err(ProviderError::InvalidOption(_))
+                ),
+                "expected codex InvalidOption for resume_session_id={bad_id:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&floor_dir);
+    }
+
+    #[test]
+    fn agy_conversation_list_parser_and_runner_work_safely() {
+        use crate::providers::agy::{parse_agy_conversation_ids, ConversationListRunner};
+
+        let sample = "\
+Saved conversations: 3 (total 5.2 MB)
+
+ID                                    SIZE      MODIFIED          STATUS  TITLE
+550e8400-e29b-41d4-a716-446655440000  608.0 KB  2026-12-22 11:15  idle    First
+6BA7B810-9DAD-11D1-80B4-00C04FD430C8  2.7 MB    2026-12-22 14:01  idle    Second Upper
+550e8400-e29b-41d4-a716-446655440000  608.0 KB  2026-12-22 11:15  idle    Duplicate
+not-a-uuid                            1.0 KB    2026-12-22 14:02  idle    Ignored
+
+Showing 3 of 3 conversations (use --limit 0 to show all).
+";
+        assert_eq!(
+            parse_agy_conversation_ids(sample),
+            vec![
+                "550e8400-e29b-41d4-a716-446655440000".to_string(),
+                "6ba7b810-9dad-11d1-80b4-00c04fd430c8".to_string(),
+            ]
+        );
+        assert!(parse_agy_conversation_ids("").is_empty());
+
+        struct MockRunner {
+            result: Result<String, ProviderError>,
+            captured: Mutex<Option<(PathBuf, Vec<String>)>>,
+        }
+        impl ConversationListRunner for MockRunner {
+            fn run_capture(
+                &self,
+                program: &Path,
+                args: &[&str],
+                _timeout: Duration,
+            ) -> Result<String, ProviderError> {
+                *self.captured.lock().unwrap_or_else(|p| p.into_inner()) = Some((
+                    program.to_path_buf(),
+                    args.iter().map(|s| (*s).to_string()).collect(),
+                ));
+                self.result.clone()
+            }
+        }
+
+        let exe = PathBuf::from(r"C:\bin\agy.exe");
+        let env = Arc::new(MockEnv::new().with_var("PATH", r"C:\bin").with_file(&exe));
+        let agy = AgyProvider::new(
+            env,
+            Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0)))),
+            Duration::from_secs(2),
+            true,
+        );
+        let runner = MockRunner {
+            result: Ok(sample.to_string()),
+            captured: Mutex::new(None),
+        };
+        let ids = agy.list_conversations_with(&runner).expect("list conversations");
+        assert_eq!(ids.len(), 2);
+        let captured = runner.captured.lock().unwrap().clone().expect("captured");
+        assert_eq!(captured.0, exe);
+        assert_eq!(
+            captured.1,
+            vec!["conversations", "list", "--limit", "0", "--sort", "age"]
+        );
+
+        let missing_agy = AgyProvider::new(
+            Arc::new(MockEnv::new()),
+            Arc::new(MockProbe::returning(ProbeResult::Exited(Some(0)))),
+            Duration::from_secs(1),
+            true,
+        );
+        assert!(matches!(
+            missing_agy.list_conversations_with(&runner),
+            Err(ProviderError::NotInstalled(_))
+        ));
     }
 }

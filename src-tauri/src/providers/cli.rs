@@ -6,10 +6,19 @@ use std::time::Duration;
 use crate::contracts::ProviderKind;
 use crate::providers::{
     find_executable_in_path, validate_args_for_executable, validate_env_map, validate_extra_args,
-    validate_floor_cwd, validate_model_flag, AgentProvider, EnvLookup, LaunchOptions, ProbeResult,
-    ProcessProbe, ProviderAuthStatus, ProviderError, ProviderLaunchSpec, SystemEnvLookup,
-    SystemProcessProbe, DEFAULT_STATUS_TIMEOUT,
+    validate_floor_cwd, validate_model_flag, validate_session_id, AgentProvider, EnvLookup,
+    LaunchOptions, ProbeResult, ProcessProbe, ProviderAuthStatus, ProviderError,
+    ProviderLaunchSpec, SystemEnvLookup, SystemProcessProbe, DEFAULT_STATUS_TIMEOUT,
 };
+
+/// Strategy used by a CLI provider to resume an existing conversation/session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeStrategy {
+    /// Passed as a flag and separate session ID argument (e.g. `["--resume", id]`).
+    Flag(&'static str),
+    /// Passed as a subcommand and separate session ID argument (e.g. `["resume", id]`).
+    Subcommand(&'static str),
+}
 
 /// Declarative specification for an external AI CLI agent provider.
 #[derive(Debug, Clone, Copy)]
@@ -26,6 +35,8 @@ pub struct CliProviderSpec {
     pub login_args: Option<&'static [&'static str]>,
     /// Flag name used to select a model (e.g. `"--model"`). Always passed as a distinct argv entry.
     pub model_flag: Option<&'static str>,
+    /// Strategy used to resume a previous conversation/session by ID.
+    pub resume_strategy: Option<ResumeStrategy>,
 }
 
 pub const CLAUDE_CODE_SPEC: CliProviderSpec = CliProviderSpec {
@@ -38,6 +49,7 @@ pub const CLAUDE_CODE_SPEC: CliProviderSpec = CliProviderSpec {
     status_args: Some(&["auth", "status"]),
     login_args: Some(&["auth", "login"]),
     model_flag: Some("--model"),
+    resume_strategy: Some(ResumeStrategy::Flag("--resume")),
 };
 
 pub const CODEX_SPEC: CliProviderSpec = CliProviderSpec {
@@ -49,6 +61,7 @@ pub const CODEX_SPEC: CliProviderSpec = CliProviderSpec {
     status_args: Some(&["login", "status"]),
     login_args: Some(&["login"]),
     model_flag: Some("--model"),
+    resume_strategy: Some(ResumeStrategy::Subcommand("resume")),
 };
 
 pub const GEMINI_CLI_SPEC: CliProviderSpec = CliProviderSpec {
@@ -61,6 +74,7 @@ pub const GEMINI_CLI_SPEC: CliProviderSpec = CliProviderSpec {
     status_args: None,
     login_args: None,
     model_flag: Some("--model"),
+    resume_strategy: Some(ResumeStrategy::Flag("--resume")),
 };
 
 pub const OPEN_CODE_SPEC: CliProviderSpec = CliProviderSpec {
@@ -73,6 +87,7 @@ pub const OPEN_CODE_SPEC: CliProviderSpec = CliProviderSpec {
     status_args: None,
     login_args: Some(&["auth", "login"]),
     model_flag: Some("--model"),
+    resume_strategy: Some(ResumeStrategy::Flag("--session")),
 };
 
 /// Reusable `AgentProvider` implementation for external CLI agents.
@@ -295,6 +310,16 @@ impl AgentProvider for CliProvider {
             .ok_or_else(|| ProviderError::NotInstalled(self.spec.id.to_string()))?;
 
         let mut args = Vec::new();
+        let validated_resume = match options.resume_session_id {
+            Some(ref resume_id) => Some(validate_session_id(resume_id)?),
+            None => None,
+        };
+        if let (Some(ResumeStrategy::Subcommand(subcommand)), Some(ref resume_id)) =
+            (self.spec.resume_strategy, &validated_resume)
+        {
+            args.push(subcommand.to_string());
+            args.push(resume_id.clone());
+        }
         if let Some(ref model) = options.model {
             let Some(model_flag) = self.spec.model_flag else {
                 return Err(ProviderError::InvalidOption(format!(
@@ -306,6 +331,12 @@ impl AgentProvider for CliProvider {
             // Always pass flag and value as distinct argv entries (never shell concatenation).
             args.push(model_flag.to_string());
             args.push(validated_model);
+        }
+        if let (Some(ResumeStrategy::Flag(flag)), Some(ref resume_id)) =
+            (self.spec.resume_strategy, &validated_resume)
+        {
+            args.push(flag.to_string());
+            args.push(resume_id.clone());
         }
         args.extend(options.extra_args.iter().cloned());
         validate_args_for_executable(&exe, &args)?;

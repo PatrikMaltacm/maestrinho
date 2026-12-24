@@ -32,6 +32,20 @@ use crate::pty::{PtyError, PtyManager, PtySpawnRequest, PtySpawnResponse};
 use crate::roles::{
     self, AgentRole, ProjectInstructionFile, RoleError, ENV_ROLE_ID, ENV_ROLE_PATH,
 };
+use crate::sessions::{self, SessionError, SessionScrollbackManager};
+
+static SCROLLBACK_SESSION_COUNTER: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn generate_pty_session_id() -> String {
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = SCROLLBACK_SESSION_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("pty-{pid}-{nanos}-s{seq}")
+}
 
 fn app_config_dir(app: &AppHandle) -> Result<std::path::PathBuf, WorkspaceError> {
     app.path().app_config_dir().map_err(|err| {
@@ -233,6 +247,7 @@ pub fn pty_spawn(
     manager: State<'_, Arc<PtyManager>>,
     broker: State<'_, Arc<MessageBroker>>,
     wakeup: State<'_, Arc<WakeupDispatcher>>,
+    scrollback: State<'_, Arc<SessionScrollbackManager>>,
 ) -> Result<PtySpawnResponse, PtyError> {
     // Always strip caller-supplied MAESTRINHO_* vars case-insensitively (even when node_id is None).
     sanitize_broker_env(&mut request.env);
@@ -259,14 +274,57 @@ pub fn pty_spawn(
         }
     }
     let bound_node_id = request.node_id.clone();
+    let mut secrets_to_redact = Vec::new();
     if let Some(ref node_id) = bound_node_id {
         let injected = broker
             .env_for_node(node_id, &request.floor_id)
             .map_err(|err| PtyError::SpawnFailed(err.to_string()))?;
         for (key, value) in injected {
+            if key.eq_ignore_ascii_case(ENV_TOKEN) && !value.is_empty() {
+                secrets_to_redact.push(value.clone());
+            }
             request.env.insert(key, value);
         }
     }
+
+    // Register scrollback before spawning so early reader output is captured and redacted immediately.
+    let registered_scrollback_id = match (
+        request.project_root.as_deref().filter(|s| !s.trim().is_empty()),
+        bound_node_id.as_deref().filter(|s| !s.trim().is_empty()),
+    ) {
+        (Some(project_root), Some(node_id)) => {
+            let session_id = match request.id.as_deref() {
+                Some(existing) if !existing.trim().is_empty() && !existing.contains('\0') => {
+                    existing.to_string()
+                }
+                Some(_) => {
+                    return Err(PtyError::InvalidSessionId(
+                        "id de sessão vazio ou contendo byte nulo".to_string(),
+                    ));
+                }
+                None => {
+                    let generated = generate_pty_session_id();
+                    request.id = Some(generated.clone());
+                    generated
+                }
+            };
+            if scrollback
+                .register_session(
+                    &session_id,
+                    project_root,
+                    &request.floor_id,
+                    node_id,
+                    secrets_to_redact,
+                )
+                .is_ok()
+            {
+                Some(session_id)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
 
     match manager.spawn(request, Arc::new(on_output)) {
         Ok(response) => {
@@ -277,6 +335,9 @@ pub fn pty_spawn(
             Ok(response)
         }
         Err(err) => {
+            if let Some(session_id) = registered_scrollback_id {
+                scrollback.unregister_session(&session_id);
+            }
             if let Some(node_id) = bound_node_id {
                 broker.revoke_node_token(&node_id);
             }
@@ -353,6 +414,43 @@ pub fn provider_resolve_login(
     registry: State<'_, Arc<ProviderRegistry>>,
 ) -> Result<ProviderLaunchSpec, ProviderError> {
     registry.resolve_login(&provider_id, &floor_cwd)
+}
+
+#[tauri::command]
+pub async fn provider_list_agy_conversations() -> Result<Vec<String>, ProviderError> {
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::providers::agy::AgyProvider::default().list_conversations()
+    })
+    .await
+    .map_err(|err| {
+        ProviderError::InvalidOption(format!("falha ao listar conversas do agy: {err}"))
+    })?
+}
+
+#[tauri::command]
+pub fn session_read_scrollback(
+    project_root: String,
+    node_id: String,
+    scrollback: State<'_, Arc<SessionScrollbackManager>>,
+) -> Result<Option<String>, SessionError> {
+    scrollback.read_node(&project_root, &node_id)
+}
+
+#[tauri::command]
+pub fn session_clear_scrollback(
+    project_root: String,
+    node_id: String,
+    scrollback: State<'_, Arc<SessionScrollbackManager>>,
+) -> Result<(), SessionError> {
+    scrollback.clear_node(&project_root, &node_id)
+}
+
+#[tauri::command]
+pub fn session_cleanup_orphans(
+    project_root: String,
+    active_node_ids: Vec<String>,
+) -> Result<usize, SessionError> {
+    sessions::session_cleanup_orphans(&project_root, &active_node_ids)
 }
 
 #[tauri::command]

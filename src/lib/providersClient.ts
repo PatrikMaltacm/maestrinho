@@ -34,6 +34,7 @@ export interface ProviderInfo {
 
 export interface LaunchOptions {
   model?: string | null;
+  resumeSessionId?: string | null;
   extraArgs?: string[];
   env?: Record<string, string>;
 }

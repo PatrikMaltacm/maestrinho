@@ -9,6 +9,7 @@ import * as workspaceClient from '../lib/workspaceClient';
 import * as projectsClient from '../lib/projectsClient';
 import * as floorsClient from '../lib/floorsClient';
 import * as brokerClient from '../lib/brokerClient';
+import * as sessionsClient from '../lib/sessionsClient';
 
 vi.mock('../lib/workspaceClient', () => ({
   pickProjectRoot: vi.fn(),
@@ -55,6 +56,19 @@ vi.mock('../lib/brokerClient', async () => {
   };
 });
 
+vi.mock('../lib/sessionsClient', async () => {
+  const actual = await vi.importActual<typeof import('../lib/sessionsClient')>(
+    './../lib/sessionsClient',
+  );
+  return {
+    ...actual,
+    readSessionScrollback: vi.fn(),
+    clearSessionScrollback: vi.fn(async () => undefined),
+    cleanupOrphanSessions: vi.fn(async () => 0),
+    listAgyConversations: vi.fn(async () => []),
+  };
+});
+
 const mockedOpen = vi.mocked(workspaceClient.openWorkspace);
 const mockedSave = vi.mocked(workspaceClient.saveWorkspace);
 const mockedListProjects = vi.mocked(projectsClient.listProjects);
@@ -65,6 +79,8 @@ const mockedListFloors = vi.mocked(floorsClient.listFloors);
 const mockedCreateFloor = vi.mocked(floorsClient.createFloor);
 const mockedRemoveFloor = vi.mocked(floorsClient.removeFloor);
 const mockedGetBrokerSnapshot = vi.mocked(brokerClient.getBrokerSnapshot);
+const mockedClearScrollback = vi.mocked(sessionsClient.clearSessionScrollback);
+const mockedCleanupOrphans = vi.mocked(sessionsClient.cleanupOrphanSessions);
 
 function makeWorkspace(): Workspace {
   return {
@@ -1081,5 +1097,116 @@ describe('useAppStore', () => {
     expect(useAppStore.getState().worktrees).toEqual([wtB]);
     expect(useAppStore.getState().pendingLandFloorId).toBe('floor-other');
     expect(useAppStore.getState().error).toBeNull();
+  });
+
+  it('persiste metadata de sessao, limpa scrollback ao remover no/floor e limpa orfaos ao abrir projeto', async () => {
+    vi.useFakeTimers();
+    const ws = makeWorkspace();
+    ws.floors[0]!.nodes = [
+      {
+        id: 'n-ground-1',
+        title: 'Agent 1',
+        kind: 'agent',
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 300,
+        provider: null,
+        contentRef: null,
+        metadata: { providerId: 'agy' },
+      },
+    ];
+    ws.floors.push({
+      id: 'floor-feat',
+      name: 'Feat',
+      kind: 'worktree',
+      workdir: '.worktrees/feat',
+      branch: 'feat/x',
+      camera: { x: 0, y: 0, zoom: 1 },
+      nodes: [
+        {
+          id: 'n-feat-1',
+          title: 'Feat Agent 1',
+          kind: 'agent',
+          x: 0,
+          y: 0,
+          width: 400,
+          height: 300,
+          provider: null,
+          contentRef: null,
+          metadata: {},
+        },
+        {
+          id: 'n-feat-2',
+          title: 'Feat Shell',
+          kind: 'terminal',
+          x: 100,
+          y: 0,
+          width: 400,
+          height: 300,
+          provider: null,
+          contentRef: null,
+          metadata: {},
+        },
+      ],
+      edges: [],
+    });
+
+    mockedOpen.mockResolvedValueOnce(ws);
+    mockedListFloors.mockResolvedValueOnce([]);
+    mockedRemoveFloor.mockResolvedValueOnce({ details: [] });
+    mockedSave.mockResolvedValue(undefined);
+
+    await useAppStore.getState().openProjectByPath(ws.projectRoot);
+    expect(mockedCleanupOrphans).toHaveBeenCalledWith(ws.projectRoot, [
+      'n-ground-1',
+      'n-feat-1',
+      'n-feat-2',
+    ]);
+
+    // updateCanvasNodeMetadata adds key and removes key with null
+    useAppStore.getState().updateCanvasNodeMetadata('n-ground-1', {
+      providerSessionId: '550e8400-e29b-41d4-a716-446655440000',
+    });
+    expect(
+      useAppStore.getState().workspace?.floors[0]?.nodes[0]?.metadata,
+    ).toEqual({
+      providerId: 'agy',
+      providerSessionId: '550e8400-e29b-41d4-a716-446655440000',
+    });
+
+    useAppStore.getState().updateCanvasNodeMetadata('n-ground-1', {
+      providerSessionId: null,
+    });
+    expect(
+      useAppStore.getState().workspace?.floors[0]?.nodes[0]?.metadata,
+    ).toEqual({
+      providerId: 'agy',
+    });
+
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
+    expect(mockedSave).toHaveBeenCalledTimes(1);
+
+    // removeCanvasNode clears scrollback
+    useAppStore.getState().removeCanvasNode('n-ground-1');
+    expect(mockedClearScrollback).toHaveBeenCalledWith(
+      ws.projectRoot,
+      'n-ground-1',
+    );
+
+    // confirmRemoveFloor clears scrollback for every node in removed floor
+    mockedClearScrollback.mockClear();
+    const removed = await useAppStore
+      .getState()
+      .confirmRemoveFloor('floor-feat', false);
+    expect(removed).toBe(true);
+    expect(mockedClearScrollback).toHaveBeenCalledWith(
+      ws.projectRoot,
+      'n-feat-1',
+    );
+    expect(mockedClearScrollback).toHaveBeenCalledWith(
+      ws.projectRoot,
+      'n-feat-2',
+    );
   });
 });

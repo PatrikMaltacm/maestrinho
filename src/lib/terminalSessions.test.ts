@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   RESIZE_DEBOUNCE_MS,
+  RESUME_FALLBACK_NOTICE,
+  RESUME_FAST_EXIT_MS,
   TerminalSessionManager,
   type TerminalPtyApi,
 } from './terminalSessions';
@@ -25,6 +27,8 @@ function createMockTerminal() {
       terminal.rows = rows;
     }),
     refresh: vi.fn(),
+    reset: vi.fn(),
+    clear: vi.fn(),
     focus: vi.fn(),
     onData: vi.fn((listener: (data: string) => void) => {
       dataListener = listener;
@@ -407,5 +411,326 @@ describe('TerminalSessionManager', () => {
     await destroyedStart;
     expect(ptyApi3.write).not.toHaveBeenCalled();
     expect(ptyApi3.kill).toHaveBeenCalledWith('pty-del');
+  });
+
+  it('restaura scrollback antes do spawn uma unica vez e ignora se destruido/resetado durante await', async () => {
+    const ptyApi: TerminalPtyApi = {
+      spawn: vi.fn(async () => ({
+        id: 'pty-scroll',
+        floorId: 'floor-ground',
+        backend: 'local',
+        pid: 400,
+        cols: 80,
+        rows: 24,
+      })),
+      write: vi.fn(async () => undefined),
+      resize: vi.fn(async () => undefined),
+      kill: vi.fn(async () => undefined),
+    };
+    const mockTerm = createMockTerminal();
+    const manager = new TerminalSessionManager({
+      ptyApi,
+      createTerminal: () => mockTerm,
+    });
+
+    const loadScrollback = vi.fn(async () => 'linha anterior\r\n');
+    await manager.ensureStarted(
+      'n-scroll',
+      'floor-ground',
+      async () => ({
+        floorId: 'floor-ground',
+        cwd: 'D:\\Repo',
+      }),
+      { loadScrollback },
+    );
+
+    expect(loadScrollback).toHaveBeenCalledTimes(1);
+    expect(mockTerm.terminal.write).toHaveBeenCalledWith('linha anterior\r\n');
+    expect(ptyApi.spawn).toHaveBeenCalledTimes(1);
+
+    // Calling ensureStarted again after exit must NOT duplicate scrollback.
+    const session = manager.get('n-scroll')!;
+    session.status = 'exited';
+    await manager.ensureStarted(
+      'n-scroll',
+      'floor-ground',
+      async () => ({
+        floorId: 'floor-ground',
+        cwd: 'D:\\Repo',
+      }),
+      { loadScrollback },
+    );
+    expect(loadScrollback).toHaveBeenCalledTimes(1);
+    expect(mockTerm.terminal.write).toHaveBeenCalledTimes(1);
+
+    // Race check: destroying while loadScrollback is pending must not write or spawn.
+    const pendingLoad: { resolve: ((val: string | null) => void) | null } = {
+      resolve: null,
+    };
+    const mockTerm2 = createMockTerminal();
+    const ptyApi2: TerminalPtyApi = {
+      spawn: vi.fn(async () => ({
+        id: 'pty-never',
+        floorId: 'floor-ground',
+        backend: 'local',
+        pid: 401,
+        cols: 80,
+        rows: 24,
+      })),
+      write: vi.fn(async () => undefined),
+      resize: vi.fn(async () => undefined),
+      kill: vi.fn(async () => undefined),
+    };
+    const manager2 = new TerminalSessionManager({
+      ptyApi: ptyApi2,
+      createTerminal: () => mockTerm2,
+    });
+
+    const startRace = manager2.ensureStarted(
+      'n-race-scroll',
+      'floor-ground',
+      async () => ({ floorId: 'floor-ground', cwd: 'D:\\Repo' }),
+      {
+        loadScrollback: () =>
+          new Promise<string | null>((resolve) => {
+            pendingLoad.resolve = resolve;
+          }),
+      },
+    );
+    manager2.destroySession('n-race-scroll');
+    pendingLoad.resolve?.('obsoleto');
+    await startRace;
+
+    expect(mockTerm2.terminal.write).not.toHaveBeenCalled();
+    expect(ptyApi2.spawn).not.toHaveBeenCalled();
+  });
+
+  it('resetSession mata PTY, limpa buffer do xterm, limpa disco/metadata e relanca limpo', async () => {
+    const ptyApi: TerminalPtyApi = {
+      spawn: vi.fn(async () => ({
+        id: `pty-${vi.mocked(ptyApi.spawn).mock.calls.length}`,
+        floorId: 'floor-ground',
+        backend: 'local',
+        pid: 500,
+        cols: 80,
+        rows: 24,
+      })),
+      write: vi.fn(async () => undefined),
+      resize: vi.fn(async () => undefined),
+      kill: vi.fn(async () => undefined),
+    };
+    const mockTerm = createMockTerminal();
+    const manager = new TerminalSessionManager({
+      ptyApi,
+      createTerminal: () => mockTerm,
+    });
+
+    await manager.ensureStarted('n-reset', 'floor-ground', async () => ({
+      floorId: 'floor-ground',
+      cwd: 'D:\\Repo',
+      args: ['--resume', 'old-id'],
+    }));
+
+    const callOrder: string[] = [];
+    const clearScrollback = vi.fn(async () => {
+      callOrder.push('clearScrollback');
+    });
+    const onClearResumeSessionId = vi.fn(() => {
+      callOrder.push('clearResumeId');
+    });
+    const buildFresh = vi.fn(async () => {
+      callOrder.push('buildFresh');
+      return {
+        floorId: 'floor-ground',
+        cwd: 'D:\\Repo',
+        args: [],
+      };
+    });
+
+    await manager.resetSession('n-reset', 'floor-ground', {
+      clearScrollback,
+      onClearResumeSessionId,
+      buildRequest: buildFresh,
+    });
+
+    expect(ptyApi.kill).toHaveBeenCalledWith('pty-1');
+    expect(mockTerm.terminal.reset).toHaveBeenCalledTimes(1);
+    expect(clearScrollback).toHaveBeenCalledTimes(1);
+    expect(onClearResumeSessionId).toHaveBeenCalledTimes(1);
+    expect(callOrder).toEqual([
+      'clearScrollback',
+      'clearResumeId',
+      'buildFresh',
+    ]);
+    expect(manager.get('n-reset')?.sessionId).toBe('pty-2');
+    expect(manager.get('n-reset')?.scrollbackRestored).toBe(true);
+  });
+
+  it('faz fallback automatico de resume uma unica vez em falha de spawn e em saida rapida != 0 sem loop', async () => {
+    // Case 1: spawn failure triggers one-shot fallback, second failure stops cleanly (no loop).
+    const onClear1 = vi.fn();
+    const buildFresh1 = vi.fn(async () => ({
+      floorId: 'floor-ground',
+      cwd: 'D:\\Repo',
+      args: [],
+    }));
+    const ptyApi1: TerminalPtyApi = {
+      spawn: vi.fn(async () => {
+        throw new Error('sessão ausente');
+      }),
+      write: vi.fn(async () => undefined),
+      resize: vi.fn(async () => undefined),
+      kill: vi.fn(async () => undefined),
+    };
+    const mockTerm1 = createMockTerminal();
+    const manager1 = new TerminalSessionManager({
+      ptyApi: ptyApi1,
+      createTerminal: () => mockTerm1,
+    });
+
+    await manager1.ensureStarted(
+      'n-fb-spawn',
+      'floor-ground',
+      async () => ({
+        floorId: 'floor-ground',
+        cwd: 'D:\\Repo',
+        args: ['--resume', 'stale-id'],
+      }),
+      {
+        resume: {
+          hasResumeSessionId: true,
+          onClearResumeSessionId: onClear1,
+          buildFreshRequest: buildFresh1,
+        },
+      },
+    );
+
+    expect(ptyApi1.spawn).toHaveBeenCalledTimes(2);
+    expect(onClear1).toHaveBeenCalledTimes(1);
+    expect(buildFresh1).toHaveBeenCalledTimes(1);
+    expect(mockTerm1.terminal.write).toHaveBeenCalledWith(RESUME_FALLBACK_NOTICE);
+    expect(manager1.get('n-fb-spawn')?.status).toBe('error');
+
+    // Case 2: fast non-zero exit (< 6000ms) triggers one-shot fallback; second fast exit stops cleanly.
+    let nowMs = 1000;
+    const handlers: Array<(frame: PtyFrame) => void> = [];
+    const onClear2 = vi.fn();
+    const buildFresh2 = vi.fn(async () => ({
+      floorId: 'floor-ground',
+      cwd: 'D:\\Repo',
+      args: [],
+    }));
+    const ptyApi2: TerminalPtyApi = {
+      spawn: vi.fn(async (_req, onFrame) => {
+        handlers.push(onFrame);
+        return {
+          id: `pty-fast-${handlers.length}`,
+          floorId: 'floor-ground',
+          backend: 'local',
+          pid: 600 + handlers.length,
+          cols: 80,
+          rows: 24,
+        };
+      }),
+      write: vi.fn(async () => undefined),
+      resize: vi.fn(async () => undefined),
+      kill: vi.fn(async () => undefined),
+    };
+    const mockTerm2 = createMockTerminal();
+    const manager2 = new TerminalSessionManager({
+      ptyApi: ptyApi2,
+      createTerminal: () => mockTerm2,
+      now: () => nowMs,
+      resumeFastExitMs: RESUME_FAST_EXIT_MS,
+    });
+
+    await manager2.ensureStarted(
+      'n-fb-exit',
+      'floor-ground',
+      async () => ({
+        floorId: 'floor-ground',
+        cwd: 'D:\\Repo',
+        args: ['--resume', 'missing-id'],
+      }),
+      {
+        resume: {
+          hasResumeSessionId: true,
+          onClearResumeSessionId: onClear2,
+          buildFreshRequest: buildFresh2,
+        },
+      },
+    );
+
+    nowMs += 500;
+    handlers[0]?.({ type: 'exit', event: { exitCode: 1, signal: null } });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onClear2).toHaveBeenCalledTimes(1);
+    expect(buildFresh2).toHaveBeenCalledTimes(1);
+    expect(ptyApi2.spawn).toHaveBeenCalledTimes(2);
+    expect(mockTerm2.terminal.write).toHaveBeenCalledWith(RESUME_FALLBACK_NOTICE);
+
+    // Second fast exit must NOT retry again.
+    nowMs += 500;
+    handlers[1]?.({ type: 'exit', event: { exitCode: 1, signal: null } });
+    await Promise.resolve();
+    expect(ptyApi2.spawn).toHaveBeenCalledTimes(2);
+    expect(manager2.get('n-fb-exit')?.status).toBe('exited');
+
+    // Case 3: slow non-zero exit (>= 6000ms) must NOT trigger fallback.
+    let slowNow = 10000;
+    const slowCapture: { handler: ((frame: PtyFrame) => void) | null } = {
+      handler: null,
+    };
+    const onClear3 = vi.fn();
+    const ptyApi3: TerminalPtyApi = {
+      spawn: vi.fn(async (_req, onFrame) => {
+        slowCapture.handler = onFrame;
+        return {
+          id: 'pty-slow',
+          floorId: 'floor-ground',
+          backend: 'local',
+          pid: 700,
+          cols: 80,
+          rows: 24,
+        };
+      }),
+      write: vi.fn(async () => undefined),
+      resize: vi.fn(async () => undefined),
+      kill: vi.fn(async () => undefined),
+    };
+    const manager3 = new TerminalSessionManager({
+      ptyApi: ptyApi3,
+      createTerminal: () => createMockTerminal(),
+      now: () => slowNow,
+      resumeFastExitMs: RESUME_FAST_EXIT_MS,
+    });
+    await manager3.ensureStarted(
+      'n-slow',
+      'floor-ground',
+      async () => ({
+        floorId: 'floor-ground',
+        cwd: 'D:\\Repo',
+        args: ['--resume', 'ok-id'],
+      }),
+      {
+        resume: {
+          hasResumeSessionId: true,
+          onClearResumeSessionId: onClear3,
+          buildFreshRequest: async () => ({
+            floorId: 'floor-ground',
+            cwd: 'D:\\Repo',
+          }),
+        },
+      },
+    );
+    slowNow += RESUME_FAST_EXIT_MS + 1;
+    slowCapture.handler?.({ type: 'exit', event: { exitCode: 1, signal: null } });
+    await Promise.resolve();
+    expect(onClear3).not.toHaveBeenCalled();
+    expect(ptyApi3.spawn).toHaveBeenCalledTimes(1);
+    expect(manager3.get('n-slow')?.status).toBe('exited');
   });
 });

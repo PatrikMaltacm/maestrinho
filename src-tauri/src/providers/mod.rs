@@ -64,6 +64,8 @@ pub struct ProviderInfo {
 pub struct LaunchOptions {
     pub model: Option<String>,
     #[serde(default)]
+    pub resume_session_id: Option<String>,
+    #[serde(default)]
     pub extra_args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -220,6 +222,24 @@ pub fn validate_model_flag(model: &str) -> Result<String, ProviderError> {
         ));
     }
     Ok(trimmed.to_string())
+}
+
+pub fn validate_session_id(id: &str) -> Result<String, ProviderError> {
+    if id.is_empty()
+        || id.len() > 256
+        || id.starts_with('-')
+        || id.contains('\0')
+        || id.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '%' | '!')
+        })
+    {
+        return Err(ProviderError::InvalidOption(
+            "id de sessão para retomada inválido: não pode ser vazio, iniciar com '-', conter byte nulo, controle, whitespace ou metacaracteres batch".to_string(),
+        ));
+    }
+    Ok(id.to_string())
 }
 
 pub fn validate_extra_args(args: &[String]) -> Result<(), ProviderError> {
