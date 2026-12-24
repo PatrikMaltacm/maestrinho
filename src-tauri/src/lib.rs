@@ -1,6 +1,7 @@
 pub mod broker;
 pub mod commands;
 pub mod contracts;
+pub mod filetree;
 pub mod floors;
 pub mod notes;
 pub mod persistence;
@@ -24,6 +25,7 @@ pub fn run() {
     let _ = skills::install_maestrinho_skill_for_current_user();
     let pty_manager = Arc::new(pty::PtyManager::default());
     let note_watcher_manager = Arc::new(notes::NoteWatcherManager::default());
+    let filetree_watcher_manager = Arc::new(filetree::FileTreeWatcherManager::default());
     let message_broker = Arc::new(broker::MessageBroker::default());
     let wakeup_writer: Arc<dyn broker::wakeup::PtyWriter> = pty_manager.clone();
     let wakeup_dispatcher = Arc::new(broker::wakeup::WakeupDispatcher::new(
@@ -50,6 +52,9 @@ pub fn run() {
         Arc::new(notes::NotesFloorCleanup::new(Arc::clone(
             &note_watcher_manager,
         ))),
+        Arc::new(filetree::FileTreeFloorCleanup::new(Arc::clone(
+            &filetree_watcher_manager,
+        ))),
         Arc::new(broker::BrokerFloorCleanup::new(Arc::clone(&message_broker))),
     ]));
     let floor_manager = Arc::new(floors::FloorManager::new(
@@ -63,6 +68,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .manage(pty_manager)
         .manage(note_watcher_manager)
+        .manage(filetree_watcher_manager)
         .manage(message_broker)
         .manage(wakeup_dispatcher)
         .manage(broker_server_state)
@@ -97,6 +103,10 @@ pub fn run() {
             commands::note_create,
             commands::note_watch,
             commands::note_unwatch,
+            commands::filetree_list_dir,
+            commands::filetree_read_preview,
+            commands::filetree_watch,
+            commands::filetree_unwatch,
             commands::broker_sync_topology,
             commands::broker_snapshot,
             commands::broker_set_paused,
@@ -126,6 +136,8 @@ pub fn run() {
             }
             let note_watchers = app_handle.state::<Arc<notes::NoteWatcherManager>>();
             note_watchers.unwatch_all();
+            let filetree_watchers = app_handle.state::<Arc<filetree::FileTreeWatcherManager>>();
+            filetree_watchers.unwatch_all();
             let manager = app_handle.state::<Arc<pty::PtyManager>>();
             let _ = manager.kill_all();
         }

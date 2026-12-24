@@ -44,6 +44,7 @@ import {
   AgyIcon,
   BandIcon,
   CloseIcon,
+  FileTreeIcon,
   FitIcon,
   MinusIcon,
   NoteIcon,
@@ -67,6 +68,8 @@ interface SpatialCanvasProps {
   roles?: readonly AgentRole[];
   onRefreshProviders?: () => void;
   onOpenRoles?: () => void;
+  fileTreeOpen?: boolean;
+  onToggleFileTree?: () => void;
   renderNodeContent?: NodeContentRenderer;
   overlayLayer?: ReactNode;
   floatingLayer?: ReactNode;
@@ -171,6 +174,8 @@ export function SpatialCanvas({
   roles = [],
   onRefreshProviders,
   onOpenRoles,
+  fileTreeOpen = false,
+  onToggleFileTree,
   renderNodeContent,
   overlayLayer,
   floatingLayer,
@@ -712,6 +717,25 @@ export function SpatialCanvas({
                 className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 transition hover:bg-white/[0.08] hover:text-zinc-50 focus:outline-none focus:ring-1 focus:ring-white/20"
               >
                 <RoleIcon className="h-3.5 w-3.5" />
+              </button>
+            </IconTooltip>
+          )}
+          {onToggleFileTree && (
+            <IconTooltip label="Arquivos (File Tree)" side="bottom">
+              <button
+                type="button"
+                data-testid="toggle-filetree-btn"
+                onClick={onToggleFileTree}
+                aria-label="Arquivos"
+                aria-pressed={fileTreeOpen}
+                title="Arquivos (File Tree)"
+                className={`flex h-7 w-7 items-center justify-center rounded-lg transition focus:outline-none focus:ring-1 focus:ring-white/20 ${
+                  fileTreeOpen
+                    ? 'bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                    : 'text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-50'
+                }`}
+              >
+                <FileTreeIcon className="h-3.5 w-3.5" />
               </button>
             </IconTooltip>
           )}

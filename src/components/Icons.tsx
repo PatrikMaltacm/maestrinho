@@ -333,3 +333,38 @@ export function DiffIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
     </svg>
   );
 }
+
+export function FolderIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M2 4.2a1 1 0 0 1 1-1h3l1.3 1.5H13a1 1 0 0 1 1 1v6.1a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />
+    </svg>
+  );
+}
+
+export function FolderOpenIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M2 5.2V4.2a1 1 0 0 1 1-1h3l1.2 1.4H12a1 1 0 0 1 1 1v1" />
+      <path d="M2 6.8h12l-1.2 5.5a1 1 0 0 1-1 .8H3.8a1 1 0 0 1-1-.8z" />
+    </svg>
+  );
+}
+
+export function FileIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M4 2.2h5.2l3 3v8.6H4z" />
+      <path d="M9 2.2v3.2h3.2" />
+    </svg>
+  );
+}
+
+export function FileTreeIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M2.5 3.5h4.2l1 1.2h5.8v7.8h-11z" />
+      <path d="M5.5 7.5h5M5.5 9.8h3.5" />
+    </svg>
+  );
+}
