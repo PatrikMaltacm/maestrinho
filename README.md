@@ -39,7 +39,7 @@ Arrange multiple CLI agents side by side on a 2D canvas, connect them with visua
 
 ## Download
 
-Grab the latest Windows x64 installer from [GitHub Releases](https://github.com/PatrikMaltacm/maestrinho/releases/latest):
+Download the latest Windows x64 installer from the **[download page](https://patrikmaltacm.github.io/maestrinho/)** or directly from [GitHub Releases](https://github.com/PatrikMaltacm/maestrinho/releases/latest):
 
 - **NSIS (`*-setup.exe`)** — Recommended all-in-one installer bundling `maestrinho.exe`, `maestrinho-cli.exe`, and `maestrinho-mcp.exe`.
 - **MSI (`*.msi`)** — Alternative Windows Installer package.

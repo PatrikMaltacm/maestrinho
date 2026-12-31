@@ -39,7 +39,7 @@ Organize múltiplos agentes CLI lado a lado em um canvas 2D, conecte cards com c
 
 ## Download
 
-Baixe o instalador Windows x64 mais recente em [GitHub Releases](https://github.com/PatrikMaltacm/maestrinho/releases/latest):
+Baixe o instalador Windows x64 mais recente pela **[página de download](https://patrikmaltacm.github.io/maestrinho/)** ou diretamente em [GitHub Releases](https://github.com/PatrikMaltacm/maestrinho/releases/latest):
 
 - **NSIS (`*-setup.exe`)** — Instalador recomendado tudo-em-um com `maestrinho.exe`, `maestrinho-cli.exe` e `maestrinho-mcp.exe`.
 - **MSI (`*.msi`)** — Pacote alternativo Windows Installer.
