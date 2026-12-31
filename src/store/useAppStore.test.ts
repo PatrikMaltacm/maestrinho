@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   WORKSPACE_SAVE_DEBOUNCE_MS,
   cancelPendingWorkspaceSave,
+  flushPendingWorkspaceSave,
   useAppStore,
 } from './useAppStore';
 import { WORKSPACE_SCHEMA_VERSION, type Workspace } from '../types/workspace';
@@ -1164,7 +1165,7 @@ describe('useAppStore', () => {
       'n-feat-2',
     ]);
 
-    // updateCanvasNodeMetadata adds key and removes key with null
+    // updateCanvasNodeMetadata adds key and removes key with null (persists immediately for providerSessionId)
     useAppStore.getState().updateCanvasNodeMetadata('n-ground-1', {
       providerSessionId: '550e8400-e29b-41d4-a716-446655440000',
     });
@@ -1174,6 +1175,7 @@ describe('useAppStore', () => {
       providerId: 'agy',
       providerSessionId: '550e8400-e29b-41d4-a716-446655440000',
     });
+    expect(mockedSave).toHaveBeenCalledTimes(1);
 
     useAppStore.getState().updateCanvasNodeMetadata('n-ground-1', {
       providerSessionId: null,
@@ -1183,9 +1185,7 @@ describe('useAppStore', () => {
     ).toEqual({
       providerId: 'agy',
     });
-
-    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
-    expect(mockedSave).toHaveBeenCalledTimes(1);
+    expect(mockedSave).toHaveBeenCalledTimes(2);
 
     // Regressao: ignora chaves de prototype pollution e nao trata propriedade herdada (toString) como propria
     const maliciousPatch = JSON.parse(
@@ -1200,7 +1200,7 @@ describe('useAppStore', () => {
     expect(Object.prototype.hasOwnProperty.call(afterMalicious, 'prototype')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(afterMalicious, 'toString')).toBe(false);
     await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
-    expect(mockedSave).toHaveBeenCalledTimes(1);
+    expect(mockedSave).toHaveBeenCalledTimes(2);
 
     // removeCanvasNode clears scrollback
     useAppStore.getState().removeCanvasNode('n-ground-1');
@@ -1284,5 +1284,85 @@ describe('useAppStore', () => {
       ws.projectRoot,
       'n-land-2',
     );
+  });
+
+  it('persiste imediatamente ao mudar providerSessionId ou immediate:true, limpa duplicatas e flushPendingWorkspaceSave preserva isolamento de projetos', async () => {
+    vi.useFakeTimers();
+    const ws = makeWorkspace();
+    ws.floors[0]!.nodes = [
+      {
+        id: 'n-1',
+        title: 'Dev 1',
+        kind: 'agent',
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 300,
+        provider: null,
+        contentRef: null,
+        metadata: { providerId: 'agy', providerSessionId: 'sess-shared' },
+      },
+      {
+        id: 'n-2',
+        title: 'Dev 2',
+        kind: 'agent',
+        x: 420,
+        y: 0,
+        width: 400,
+        height: 300,
+        provider: null,
+        contentRef: null,
+        metadata: { providerId: 'agy' },
+      },
+    ];
+    mockedSave.mockResolvedValue(undefined);
+    useAppStore.setState({ workspace: ws });
+
+    // Non-session metadata change stays debounced unless immediate:true.
+    useAppStore.getState().updateCanvasNodeMetadata('n-1', { customTag: 'a' });
+    expect(mockedSave).not.toHaveBeenCalled();
+
+    // Binding providerSessionId on n-2 cancels debounce, deduplicates n-1, and saves immediately.
+    useAppStore.getState().updateCanvasNodeMetadata('n-2', {
+      providerSessionId: 'sess-shared',
+    });
+    expect(mockedSave).toHaveBeenCalledTimes(1);
+    const savedWs = mockedSave.mock.calls[0]?.[1];
+    expect(savedWs?.floors[0]?.nodes[0]?.metadata.providerSessionId).toBeUndefined();
+    expect(savedWs?.floors[0]?.nodes[1]?.metadata.providerSessionId).toBe(
+      'sess-shared',
+    );
+
+    // Advancing debounce does not trigger a duplicate save.
+    await vi.advanceTimersByTimeAsync(WORKSPACE_SAVE_DEBOUNCE_MS);
+    expect(mockedSave).toHaveBeenCalledTimes(1);
+
+    // Explicit immediate:true persists non-session metadata immediately.
+    useAppStore
+      .getState()
+      .updateCanvasNodeMetadata('n-1', { customTag: 'b' }, { immediate: true });
+    expect(mockedSave).toHaveBeenCalledTimes(2);
+
+    // Debounced camera/node change is flushed synchronously on flushPendingWorkspaceSave().
+    useAppStore.getState().moveCanvasNode('n-1', 120, 80);
+    expect(mockedSave).toHaveBeenCalledTimes(2);
+    await flushPendingWorkspaceSave();
+    expect(mockedSave).toHaveBeenCalledTimes(3);
+    expect(mockedSave.mock.calls[2]?.[1].floors[0]?.nodes[0]?.x).toBe(120);
+
+    // Second flush is a no-op.
+    await flushPendingWorkspaceSave();
+    expect(mockedSave).toHaveBeenCalledTimes(3);
+
+    // If workspace switched before flush, pending save is NOT written to the other project.
+    useAppStore.getState().moveCanvasNode('n-1', 200, 90);
+    const otherWs = {
+      ...makeWorkspace(),
+      id: 'ws-other',
+      projectRoot: 'D:\\Projetos\\Outro',
+    };
+    useAppStore.setState({ workspace: otherWs });
+    await flushPendingWorkspaceSave();
+    expect(mockedSave).toHaveBeenCalledTimes(3);
   });
 });

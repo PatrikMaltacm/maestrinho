@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { TerminalNode } from './TerminalNode';
 import * as providersClient from '../lib/providersClient';
 import * as sessionsClient from '../lib/sessionsClient';
 import { terminalSessions } from '../lib/terminalSessions';
 import { useAppStore } from '../store/useAppStore';
-import { WORKSPACE_SCHEMA_VERSION, type CanvasNode, type Floor } from '../types/workspace';
+import type { CanvasNode, Floor } from '../types/workspace';
 
 vi.mock('@xterm/addon-webgl', () => ({
   WebglAddon: class MockWebglAddon {
@@ -402,9 +402,11 @@ describe('TerminalNode', () => {
         'D:\\Projetos\\Café',
         'node-agy-1',
       );
-      expect(onUpdateNodeMetadata).toHaveBeenCalledWith('node-agy-1', {
-        providerSessionId: null,
-      });
+      expect(onUpdateNodeMetadata).toHaveBeenCalledWith(
+        'node-agy-1',
+        { providerSessionId: null },
+        { immediate: true },
+      );
       expect(mockedResolveLaunch).toHaveBeenLastCalledWith(
         'agy',
         'D:\\Projetos\\Café',
@@ -413,37 +415,10 @@ describe('TerminalNode', () => {
     });
   });
 
-  it('detecta novo UUID exclusivo do agy via polling sem colidir com outros nos e cancela no unmount', async () => {
-    vi.useFakeTimers();
-    const existingId = '11111111-1111-1111-1111-111111111111';
-    const otherNodeId = '22222222-2222-2222-2222-222222222222';
-    const detectedId = '33333333-3333-3333-3333-333333333333';
+  it('nao faz polling via listAgyConversations, sincroniza savedResumeIdRef com metadata e usa immediate no fallback de resume', async () => {
+    const boundId = '33333333-3333-3333-3333-333333333333';
     const onUpdateNodeMetadata = vi.fn();
-
-    useAppStore.setState({
-      workspace: {
-        schemaVersion: WORKSPACE_SCHEMA_VERSION,
-        id: 'ws-agy',
-        name: 'repo',
-        projectRoot: 'D:\\Projetos\\Café',
-        activeFloorId: 'floor-ground',
-        createdAt: '2026-12-23T00:00:00Z',
-        updatedAt: '2026-12-23T00:00:00Z',
-        floors: [
-          {
-            ...floor,
-            nodes: [
-              agyNode,
-              {
-                ...agyNode,
-                id: 'node-agy-other',
-                metadata: { providerSessionId: otherNodeId },
-              },
-            ],
-          },
-        ],
-      },
-    });
+    let capturedOnClearResume: (() => void) | undefined;
 
     mockedResolveLaunch.mockResolvedValue({
       providerId: 'agy',
@@ -452,16 +427,30 @@ describe('TerminalNode', () => {
       cwd: 'D:\\Projetos\\Café',
       env: {},
     });
-    mockedListAgyConversations
-      .mockResolvedValueOnce([existingId])
-      .mockResolvedValueOnce([existingId, otherNodeId, detectedId]);
     vi.mocked(terminalSessions.ensureStarted).mockImplementationOnce(
       async (_nodeId, _floorId, buildRequest) => {
         await buildRequest();
       },
     );
+    vi.mocked(terminalSessions.restartWithRequest).mockImplementationOnce(
+      async (_nodeId, _floorId, buildRequest, options) => {
+        capturedOnClearResume = options?.resume?.onClearResumeSessionId;
+        await buildRequest();
+      },
+    );
+    vi.mocked(terminalSessions.subscribe).mockImplementation(
+      (_nodeId, listener) => {
+        listener({
+          status: 'exited',
+          exitCode: 0,
+          error: null,
+          sessionId: null,
+        });
+        return () => undefined;
+      },
+    );
 
-    const { unmount } = render(
+    const { rerender } = render(
       <TerminalNode
         projectRoot={'D:\\Projetos\\Café'}
         floor={floor}
@@ -488,23 +477,63 @@ describe('TerminalNode', () => {
       />,
     );
 
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+    await waitFor(() => {
+      expect(mockedResolveLaunch).toHaveBeenCalledWith(
+        'agy',
+        'D:\\Projetos\\Café',
+        undefined,
+      );
     });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000);
-    });
+    expect(mockedListAgyConversations).not.toHaveBeenCalled();
 
-    expect(onUpdateNodeMetadata).toHaveBeenCalledWith('node-agy-1', {
-      providerSessionId: detectedId,
-    });
+    // Simula chegada de session:bound atualizando node.metadata.providerSessionId na store.
+    rerender(
+      <TerminalNode
+        projectRoot={'D:\\Projetos\\Café'}
+        floor={floor}
+        node={{
+          ...agyNode,
+          metadata: { providerSessionId: boundId },
+        }}
+        zoom={1}
+        isVisible
+        isLifted={false}
+        isDocked={false}
+        providers={[
+          {
+            id: 'agy',
+            kind: 'agy',
+            label: 'Antigravity CLI',
+            installed: true,
+            executablePath: 'C:\\bin\\agy.exe',
+            supportsLogin: true,
+            supportsModelFlag: true,
+            status: { state: 'authenticated' },
+          },
+        ]}
+        providersLoading={false}
+        onRefreshProviders={vi.fn()}
+        onUpdateNodeMetadata={onUpdateNodeMetadata}
+      />,
+    );
 
-    const callsAfterDetect = mockedListAgyConversations.mock.calls.length;
-    unmount();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(15000);
+    fireEvent.click(screen.getByRole('button', { name: 'Reiniciar' }));
+    await waitFor(() => {
+      expect(mockedResolveLaunch).toHaveBeenLastCalledWith(
+        'agy',
+        'D:\\Projetos\\Café',
+        { resumeSessionId: boundId },
+      );
     });
-    expect(mockedListAgyConversations).toHaveBeenCalledTimes(callsAfterDetect);
+    expect(mockedListAgyConversations).not.toHaveBeenCalled();
+
+    // Fallback de resume limpa providerSessionId com gravacao imediata.
+    expect(capturedOnClearResume).toBeDefined();
+    capturedOnClearResume?.();
+    expect(onUpdateNodeMetadata).toHaveBeenCalledWith(
+      'node-agy-1',
+      { providerSessionId: null },
+      { immediate: true },
+    );
   });
 });

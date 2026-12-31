@@ -119,6 +119,9 @@ pub enum BrokerCommand {
     UpdateStatus {
         status: AgentNodeStatus,
     },
+    BindProviderSession {
+        provider_session_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

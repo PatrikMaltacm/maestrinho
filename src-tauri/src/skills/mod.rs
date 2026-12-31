@@ -179,6 +179,9 @@ mod tests {
     fn embedded_skill_documents_disambiguation_and_cli_commands() {
         assert!(MAESTRINHO_SKILL_CONTENT.contains("name: maestrinho"));
         assert!(MAESTRINHO_SKILL_CONTENT.contains("MAESTRINHO_IPC_ADDR"));
+        assert!(MAESTRINHO_SKILL_CONTENT.contains("MAESTRINHO_ROLE_ID"));
+        assert!(MAESTRINHO_SKILL_CONTENT.contains("MAESTRINHO_ROLE_PATH"));
+        assert!(MAESTRINHO_SKILL_CONTENT.contains(".maestrinho/sessions/*.log"));
         assert!(MAESTRINHO_SKILL_CONTENT.contains("maestrinho-cli ask"));
         assert!(MAESTRINHO_SKILL_CONTENT.contains("maestrinho-cli peers"));
         assert!(MAESTRINHO_SKILL_CONTENT.contains("maestrinho-cli read <id>"));

@@ -12,7 +12,6 @@ import {
 } from '../lib/providersClient';
 import {
   clearSessionScrollback,
-  listAgyConversations,
   readSessionScrollback,
 } from '../lib/sessionsClient';
 import {
@@ -21,13 +20,14 @@ import {
 } from '../lib/terminalSessions';
 import { computeTerminalDimensions } from '../lib/terminalSizing';
 import { webglPool } from '../lib/webglPool';
-import { useAppStore } from '../store/useAppStore';
+import {
+  useAppStore,
+  type UpdateNodeMetadataOptions,
+} from '../store/useAppStore';
 import type { CanvasNode, Floor } from '../types/workspace';
 import { AgyStatusBadge } from './AgyStatusBadge';
 import { IconTooltip } from './IconTooltip';
 import { ProviderIcon } from './Icons';
-
-const AGY_DETECT_DELAYS_MS = [2000, 5000, 10000] as const;
 
 interface TerminalNodeProps {
   projectRoot: string;
@@ -44,6 +44,7 @@ interface TerminalNodeProps {
   onUpdateNodeMetadata?: (
     nodeId: string,
     patch: Record<string, string | null>,
+    options?: UpdateNodeMetadataOptions,
   ) => void;
 }
 
@@ -64,14 +65,9 @@ export function TerminalNode({
   const containerRef = useRef<HTMLDivElement>(null);
   const webglAddonRef = useRef<WebglAddon | null>(null);
   const lastSizePxRef = useRef<{ width: number; height: number } | null>(null);
-  const mountedRef = useRef(true);
-  const resetEpochRef = useRef(0);
-  const pollTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const savedResumeIdRef = useRef<string | null>(
     node.metadata.providerSessionId?.trim() || null,
   );
-  const originProjectRootRef = useRef(projectRoot);
-  const originNodeIdRef = useRef(node.id);
   const [focused, setFocused] = useState(false);
   const [snapshot, setSnapshot] = useState<TerminalSnapshot>({
     status: 'idle',
@@ -83,11 +79,6 @@ export function TerminalNode({
   useEffect(() => {
     savedResumeIdRef.current = node.metadata.providerSessionId?.trim() || null;
   }, [node.metadata.providerSessionId]);
-
-  useEffect(() => {
-    originProjectRootRef.current = projectRoot;
-    originNodeIdRef.current = node.id;
-  }, [projectRoot, node.id]);
 
   const floorCwd = resolveFloorCwd(projectRoot, floor.workdir);
   const providerKind = node.provider?.kind ?? 'shell';
@@ -143,153 +134,24 @@ export function TerminalNode({
     return { cols: 80, rows: 24 };
   };
 
-  const clearPollTimers = () => {
-    for (const timer of pollTimersRef.current) {
-      clearTimeout(timer);
-    }
-    pollTimersRef.current = [];
-  };
-
-  const updateMetadata = (patch: Record<string, string | null>) => {
+  const updateMetadata = (
+    patch: Record<string, string | null>,
+    options?: UpdateNodeMetadataOptions,
+  ) => {
     if (onUpdateNodeMetadata) {
-      onUpdateNodeMetadata(node.id, patch);
+      onUpdateNodeMetadata(node.id, patch, options);
       return;
     }
     const workspace = useAppStore.getState().workspace;
     if (workspace && workspace.projectRoot === projectRoot) {
-      useAppStore.getState().updateCanvasNodeMetadata(node.id, patch);
-    }
-  };
-
-  const collectOtherUsedSessionIds = (): Set<string> => {
-    const used = new Set<string>();
-    const workspace = useAppStore.getState().workspace;
-    if (!workspace || workspace.projectRoot !== projectRoot) {
-      return used;
-    }
-    for (const f of workspace.floors) {
-      for (const candidate of f.nodes) {
-        if (candidate.id === node.id) {
-          continue;
-        }
-        const sid = candidate.metadata.providerSessionId?.trim().toLowerCase();
-        if (sid) {
-          used.add(sid);
-        }
-      }
-    }
-    return used;
-  };
-
-  const scheduleAgyConversationDetection = (
-    beforeIds: Set<string>,
-    expectedEpoch: number,
-  ) => {
-    clearPollTimers();
-    const expectedRoot = projectRoot;
-    const expectedNodeId = node.id;
-
-    for (const delayMs of AGY_DETECT_DELAYS_MS) {
-      const timer = setTimeout(() => {
-        if (
-          !mountedRef.current ||
-          resetEpochRef.current !== expectedEpoch ||
-          originProjectRootRef.current !== expectedRoot ||
-          originNodeIdRef.current !== expectedNodeId ||
-          savedResumeIdRef.current
-        ) {
-          return;
-        }
-
-        const ws = useAppStore.getState().workspace;
-        if (ws && ws.projectRoot !== expectedRoot) {
-          clearPollTimers();
-          return;
-        }
-
-        void listAgyConversations()
-          .then((ids) => {
-            if (
-              !mountedRef.current ||
-              resetEpochRef.current !== expectedEpoch ||
-              originProjectRootRef.current !== expectedRoot ||
-              originNodeIdRef.current !== expectedNodeId ||
-              savedResumeIdRef.current
-            ) {
-              return;
-            }
-            const latestWs = useAppStore.getState().workspace;
-            if (latestWs && latestWs.projectRoot !== expectedRoot) {
-              clearPollTimers();
-              return;
-            }
-            if (latestWs) {
-              const stillExists = latestWs.floors.some((f) =>
-                f.nodes.some((n) => n.id === expectedNodeId),
-              );
-              if (!stillExists) {
-                clearPollTimers();
-                return;
-              }
-            }
-
-            const otherIds = collectOtherUsedSessionIds();
-            const uniqueNew = new Set<string>();
-            for (const rawId of ids) {
-              const normalized = rawId.trim().toLowerCase();
-              if (
-                normalized &&
-                !beforeIds.has(normalized) &&
-                !otherIds.has(normalized)
-              ) {
-                uniqueNew.add(normalized);
-              }
-            }
-
-            if (uniqueNew.size === 1) {
-              const detectedId = [...uniqueNew][0]!;
-              savedResumeIdRef.current = detectedId;
-              clearPollTimers();
-              updateMetadata({ providerSessionId: detectedId });
-            }
-          })
-          .catch(() => {
-            // Silently ignore transient CLI listing failures; next poll may succeed.
-          });
-      }, delayMs);
-      pollTimersRef.current.push(timer);
+      useAppStore.getState().updateCanvasNodeMetadata(node.id, patch, options);
     }
   };
 
   const buildLaunchRequest = async (resumeSessionId: string | null) => {
-    const epoch = resetEpochRef.current;
-    let beforeSnapshot: Set<string> | null = null;
-    if (isAgy && !resumeSessionId) {
-      try {
-        const currentIds = await listAgyConversations();
-        beforeSnapshot = new Set(
-          currentIds.map((id) => id.trim().toLowerCase()).filter(Boolean),
-        );
-      } catch {
-        beforeSnapshot = null;
-      }
-    }
-
     const launchOptions = resumeSessionId ? { resumeSessionId } : undefined;
     const spec = await resolveProviderLaunch(providerId, floorCwd, launchOptions);
     const size = measureInitialSize();
-
-    if (
-      beforeSnapshot !== null &&
-      isAgy &&
-      !resumeSessionId &&
-      mountedRef.current &&
-      resetEpochRef.current === epoch &&
-      originProjectRootRef.current === projectRoot &&
-      originNodeIdRef.current === node.id
-    ) {
-      scheduleAgyConversationDetection(beforeSnapshot, epoch);
-    }
 
     return toPtySpawnRequest(spec, floor.id, {
       nodeId: node.id,
@@ -314,9 +176,6 @@ export function TerminalNode({
 
   // Attach persistent xterm.js host and ensure PTY is running (survives culling/Lift/Dock).
   useEffect(() => {
-    mountedRef.current = true;
-    originProjectRootRef.current = projectRoot;
-    originNodeIdRef.current = node.id;
     savedResumeIdRef.current = node.metadata.providerSessionId?.trim() || null;
     const container = containerRef.current;
     if (!container) {
@@ -360,7 +219,10 @@ export function TerminalNode({
                 hasResumeSessionId: true,
                 onClearResumeSessionId: () => {
                   savedResumeIdRef.current = null;
-                  updateMetadata({ providerSessionId: null });
+                  updateMetadata(
+                    { providerSessionId: null },
+                    { immediate: true },
+                  );
                 },
                 buildFreshRequest: () => buildLaunchRequest(null),
               },
@@ -376,8 +238,6 @@ export function TerminalNode({
     }
 
     return () => {
-      mountedRef.current = false;
-      clearPollTimers();
       unsubscribe();
       observer?.disconnect();
       session.host.remove();
@@ -495,8 +355,6 @@ export function TerminalNode({
   }, [node.id, isVisible, isLifted, focused]);
 
   const handleStartLogin = () => {
-    resetEpochRef.current += 1;
-    clearPollTimers();
     void terminalSessions.restartWithRequest(
       node.id,
       floor.id,
@@ -506,8 +364,6 @@ export function TerminalNode({
 
   const handleRestart = () => {
     const resumeId = isAgentProvider ? savedResumeIdRef.current : null;
-    resetEpochRef.current += 1;
-    clearPollTimers();
     void terminalSessions.restartWithRequest(
       node.id,
       floor.id,
@@ -518,7 +374,10 @@ export function TerminalNode({
               hasResumeSessionId: true,
               onClearResumeSessionId: () => {
                 savedResumeIdRef.current = null;
-                updateMetadata({ providerSessionId: null });
+                updateMetadata(
+                  { providerSessionId: null },
+                  { immediate: true },
+                );
               },
               buildFreshRequest: () => buildLaunchRequest(null),
             },
@@ -528,13 +387,11 @@ export function TerminalNode({
   };
 
   const handleNewConversation = () => {
-    resetEpochRef.current += 1;
-    clearPollTimers();
     savedResumeIdRef.current = null;
     void terminalSessions.resetSession(node.id, floor.id, {
       clearScrollback: () => clearSessionScrollback(projectRoot, node.id),
       onClearResumeSessionId: () =>
-        updateMetadata({ providerSessionId: null }),
+        updateMetadata({ providerSessionId: null }, { immediate: true }),
       buildRequest: () => buildLaunchRequest(null),
     });
   };

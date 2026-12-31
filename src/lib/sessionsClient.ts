@@ -1,4 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+
+export const SESSION_BOUND_EVENT = 'session:bound';
+
+export interface SessionBoundEvent {
+  projectRoot: string;
+  floorId: string;
+  nodeId: string;
+  providerSessionId: string;
+}
 
 export type SessionErrorCode = 'invalidPath' | 'invalidNodeId' | 'io';
 
@@ -58,4 +68,12 @@ export async function cleanupOrphanSessions(
 
 export async function listAgyConversations(): Promise<string[]> {
   return invoke<string[]>('provider_list_agy_conversations');
+}
+
+export async function onSessionBound(
+  handler: (event: SessionBoundEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<SessionBoundEvent>(SESSION_BOUND_EVENT, (event) => {
+    handler(event.payload);
+  });
 }
