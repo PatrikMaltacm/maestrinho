@@ -377,3 +377,12 @@ export function DownloadIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
     </svg>
   );
 }
+
+export function SettingsIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <circle cx="8" cy="8" r="2.2" />
+      <path d="M8 1.9v1.5M8 12.6v1.5M1.9 8h1.5M12.6 8h1.5M3.7 3.7l1.1 1.1M11.2 11.2l1.1 1.1M12.3 3.7l-1.1 1.1M4.8 11.2l-1.1 1.1" />
+    </svg>
+  );
+}

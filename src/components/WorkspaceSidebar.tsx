@@ -1,30 +1,21 @@
 import { useState } from 'react';
-import type { UpdaterStatus } from '../hooks/useAppUpdater';
 import type { ProjectEntry } from '../lib/projectsClient';
 import { IconTooltip } from './IconTooltip';
 import {
   CloseIcon,
-  DownloadIcon,
   PlusIcon,
-  RefreshIcon,
+  SettingsIcon,
   SidebarToggleIcon,
 } from './Icons';
-
-export interface WorkspaceSidebarUpdaterProps {
-  status: UpdaterStatus;
-  currentVersion: string | null;
-  availableVersion: string | null;
-  error: string | null;
-  onCheckNow: () => void;
-  onOpenModal: () => void;
-}
 
 interface WorkspaceSidebarProps {
   appName: string;
   projects: ProjectEntry[];
   activeProjectId: string | null;
   isBusy: boolean;
-  updater?: WorkspaceSidebarUpdaterProps;
+  currentVersion?: string | null;
+  hasAvailableUpdate?: boolean;
+  onOpenSettings?: () => void;
   onSelectProject: (projectId: string) => void;
   onOpenCreateProject: () => void;
   onRemoveProject: (projectId: string) => void;
@@ -35,7 +26,9 @@ export function WorkspaceSidebar({
   projects,
   activeProjectId,
   isBusy,
-  updater,
+  currentVersion = null,
+  hasAvailableUpdate = false,
+  onOpenSettings,
   onSelectProject,
   onOpenCreateProject,
   onRemoveProject,
@@ -217,105 +210,63 @@ export function WorkspaceSidebar({
           </button>
         )}
 
-        {updater &&
+        {(onOpenSettings || currentVersion) &&
           (collapsed ? (
-            <IconTooltip
-              label={
-                updater.availableVersion
-                  ? `Atualizar para v${updater.availableVersion}`
-                  : updater.status === 'checking'
-                    ? 'Verificando atualizações...'
-                    : updater.status === 'upToDate'
-                      ? 'Aplicativo atualizado'
-                      : updater.currentVersion
-                        ? `v${updater.currentVersion} · Verificar atualizações`
-                        : 'Verificar atualizações'
-              }
-              side="right"
-            >
-              <button
-                type="button"
-                data-testid="sidebar-updater-btn"
-                onClick={
-                  updater.availableVersion
-                    ? updater.onOpenModal
-                    : updater.onCheckNow
+            onOpenSettings && (
+              <IconTooltip
+                label={
+                  hasAvailableUpdate
+                    ? 'Configurações · Nova atualização disponível'
+                    : currentVersion
+                      ? `v${currentVersion} · Configurações`
+                      : 'Configurações'
                 }
-                disabled={updater.status === 'checking'}
-                aria-label={
-                  updater.availableVersion
-                    ? `Atualizar para v${updater.availableVersion}`
-                    : 'Verificar atualizações'
-                }
-                className={`relative flex h-7 w-7 items-center justify-center rounded-md transition focus:outline-none focus:ring-1 focus:ring-white/20 disabled:opacity-50 ${
-                  updater.availableVersion
-                    ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                    : 'text-zinc-500 hover:bg-white/[0.05] hover:text-zinc-200'
-                }`}
+                side="right"
               >
-                {updater.availableVersion ? (
-                  <DownloadIcon className="h-3.5 w-3.5" />
-                ) : (
-                  <RefreshIcon
-                    className={`h-3 w-3 ${updater.status === 'checking' ? 'animate-spin' : ''}`}
-                  />
-                )}
-                {updater.availableVersion && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-400"
-                  />
-                )}
-              </button>
-            </IconTooltip>
-          ) : updater.availableVersion ? (
-            <button
-              type="button"
-              data-testid="sidebar-updater-btn"
-              onClick={updater.onOpenModal}
-              className="flex w-full items-center justify-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/25 focus:outline-none focus:ring-1 focus:ring-emerald-400/50"
-            >
-              <DownloadIcon className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">
-                Atualizar v{updater.availableVersion}
-              </span>
-            </button>
-          ) : (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2 px-1">
-                <span className="truncate font-mono text-[10px] text-zinc-500">
-                  {updater.currentVersion
-                    ? `v${updater.currentVersion}`
-                    : 'maestrinho'}
-                </span>
                 <button
                   type="button"
-                  data-testid="sidebar-updater-btn"
-                  onClick={updater.onCheckNow}
-                  disabled={updater.status === 'checking'}
-                  aria-label="Verificar atualizações"
-                  className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-200 disabled:cursor-wait disabled:opacity-50 focus:outline-none focus:ring-1 focus:ring-white/20"
+                  data-testid="sidebar-settings-btn"
+                  onClick={onOpenSettings}
+                  aria-label="Abrir configurações"
+                  className="relative flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20"
                 >
-                  <RefreshIcon
-                    className={`h-2.5 w-2.5 ${updater.status === 'checking' ? 'animate-spin' : ''}`}
-                  />
-                  <span>
-                    {updater.status === 'checking'
-                      ? 'Verificando...'
-                      : updater.status === 'upToDate'
-                        ? 'Atualizado'
-                        : 'Verificar'}
-                  </span>
+                  <SettingsIcon className="h-3.5 w-3.5" />
+                  {hasAvailableUpdate && (
+                    <span
+                      data-testid="sidebar-settings-update-dot"
+                      aria-hidden="true"
+                      className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-400"
+                    />
+                  )}
                 </button>
-              </div>
-              {updater.status === 'error' && updater.error && (
-                <p
-                  role="alert"
-                  className="truncate px-1 text-[10px] text-rose-300/90"
-                  title={updater.error}
+              </IconTooltip>
+            )
+          ) : (
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span
+                data-testid="sidebar-version"
+                className="truncate font-mono text-[10px] text-zinc-500"
+              >
+                {currentVersion ? `v${currentVersion}` : appName}
+              </span>
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  data-testid="sidebar-settings-btn"
+                  onClick={onOpenSettings}
+                  aria-label="Abrir configurações"
+                  className="relative inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:bg-white/[0.06] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20"
                 >
-                  {updater.error}
-                </p>
+                  <SettingsIcon className="h-3 w-3" />
+                  <span>Configurações</span>
+                  {hasAvailableUpdate && (
+                    <span
+                      data-testid="sidebar-settings-update-dot"
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                    />
+                  )}
+                </button>
               )}
             </div>
           ))}

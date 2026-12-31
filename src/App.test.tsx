@@ -634,4 +634,37 @@ describe('App — Sidebar de Projetos, Persistência e Drawer de Floors', () => 
     expect(mockedSave).toHaveBeenCalledTimes(3);
     expect(unlistenSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('shows version and opens SettingsModal from sidebar footer', async () => {
+    const ws = createSampleWorkspace();
+    mockedListProjects.mockResolvedValue({
+      schemaVersion: 1,
+      activeProjectId: 'p1',
+      projects: [
+        {
+          id: 'p1',
+          name: ws.name,
+          projectRoot: ws.projectRoot,
+          lastOpenedAt: '2026-12-23T00:00:00Z',
+        },
+      ],
+    });
+    mockedOpen.mockResolvedValue(ws);
+    mockedListFloors.mockResolvedValue([]);
+
+    render(<App />);
+
+    const settingsBtn = await screen.findByTestId('sidebar-settings-btn');
+    expect(screen.getByTestId('sidebar-version')).toBeInTheDocument();
+    expect(screen.queryByTestId('settings-modal')).not.toBeInTheDocument();
+
+    fireEvent.click(settingsBtn);
+    expect(await screen.findByTestId('settings-modal')).toBeInTheDocument();
+    expect(
+      screen.getByTestId('settings-check-updates-btn'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('settings-close-btn'));
+    expect(screen.queryByTestId('settings-modal')).not.toBeInTheDocument();
+  });
 });

@@ -5,6 +5,16 @@ All notable changes to **maestrinho** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-31
+
+### Added
+
+- **Settings Modal (`SettingsModal`):** Dedicated application settings window accessible from the sidebar footer (**Configurações** button alongside the installed version label, with an update indicator dot when a new release is available).
+
+### Changed
+
+- Moved manual update checking, release notes preview, download progress, and install controls into the **Atualizações** section of the Settings modal while keeping the current version label in the sidebar footer.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

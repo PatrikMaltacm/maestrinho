@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { ActiveFloorStage } from './components/ActiveFloorStage';
 import { AppUpdateModal } from './components/AppUpdateModal';
 import { CreateFloorModal } from './components/CreateFloorModal';
@@ -8,6 +8,7 @@ import { FloorLandingModal } from './components/FloorLandingModal';
 import { FloorsSidebar } from './components/FloorsSidebar';
 import { CloseIcon, DownloadIcon } from './components/Icons';
 import { RemoveFloorDialog } from './components/RemoveFloorDialog';
+import { SettingsModal } from './components/SettingsModal';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import { useAppUpdater } from './hooks/useAppUpdater';
 import { onSessionBound } from './lib/sessionsClient';
@@ -50,6 +51,7 @@ export default function App() {
     (state) => state.completeFloorLanding,
   );
   const updater = useAppUpdater();
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     void bootstrapProjects();
@@ -110,7 +112,7 @@ export default function App() {
 
   const updaterOverlay = (
     <>
-      {updater.bannerVisible && updater.availableUpdate && (
+      {updater.bannerVisible && !settingsOpen && updater.availableUpdate && (
         <div
           data-testid="app-update-banner"
           role="status"
@@ -150,7 +152,28 @@ export default function App() {
         </div>
       )}
 
-      {updater.modalOpen && updater.availableUpdate && (
+      {settingsOpen && (
+        <SettingsModal
+          appName={appName}
+          activeProject={
+            workspace
+              ? { name: workspace.name, projectRoot: workspace.projectRoot }
+              : null
+          }
+          updater={{
+            status: updater.status,
+            currentVersion: updater.currentVersion,
+            availableUpdate: updater.availableUpdate,
+            progress: updater.progress,
+            error: updater.error,
+            onCheckNow: () => void updater.checkNow({ manual: true }),
+            onInstallUpdate: () => void updater.installUpdate(),
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {!settingsOpen && updater.modalOpen && updater.availableUpdate && (
         <AppUpdateModal
           update={updater.availableUpdate}
           status={updater.status}
@@ -206,14 +229,9 @@ export default function App() {
         projects={projects}
         activeProjectId={activeProjectId}
         isBusy={isBusy}
-        updater={{
-          status: updater.status,
-          currentVersion: updater.currentVersion,
-          availableVersion: updater.availableUpdate?.version ?? null,
-          error: updater.error,
-          onCheckNow: () => void updater.checkNow({ manual: true }),
-          onOpenModal: updater.openModal,
-        }}
+        currentVersion={updater.currentVersion}
+        hasAvailableUpdate={updater.availableUpdate !== null}
+        onOpenSettings={() => setSettingsOpen(true)}
         onSelectProject={(projectId) => void selectProject(projectId)}
         onOpenCreateProject={() => setCreateProjectOpen(true)}
         onRemoveProject={(projectId) => void removeProject(projectId)}
