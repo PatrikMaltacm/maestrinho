@@ -3,6 +3,7 @@ pub mod commands;
 pub mod contracts;
 pub mod filetree;
 pub mod floors;
+pub mod hooks;
 pub mod notes;
 pub mod persistence;
 pub mod projects;
@@ -23,6 +24,8 @@ fn health_check() -> &'static str {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let provider_registry = Arc::new(providers::ProviderRegistry::default_system());
+    let _ = hooks::install_maestrinho_hooks_for_current_user(&provider_registry);
     let _ = skills::install_maestrinho_skill_for_current_user();
     let pty_manager = Arc::new(pty::PtyManager::default());
     let session_scrollback = Arc::new(sessions::SessionScrollbackManager::default());
@@ -67,7 +70,6 @@ pub fn run() {
         Arc::new(floors::SystemGitRunner::default()),
         floor_cleanup,
     ));
-    let provider_registry = Arc::new(providers::ProviderRegistry::default_system());
 
     let broker_for_events = Arc::clone(&message_broker);
     let app = tauri::Builder::default()
