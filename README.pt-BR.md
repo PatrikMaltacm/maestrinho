@@ -16,11 +16,13 @@ Organize múltiplos agentes CLI lado a lado em um canvas 2D, conecte cards com c
 
 ## Funcionalidades
 
-- **Canvas Espacial 2D** — Pan/zoom suave, minimapa interativo, culling de viewport, modo foco (**Lift**) e **Dock** lateral sem encerrar sessões de terminal em execução.
+- **Canvas Espacial 2D & Bands** — Pan/zoom suave, minimapa interativo, culling de viewport, modo foco (**Lift**), **Dock** lateral e **Bands** para agrupamento visual e lógico (captura automática ao criar, mover em bloco, ajustar aos nós, colapsar/expandir com resumo de membros, focar grupo na câmera, 6 cores predefinidas, renomeação inline e exclusão segura que preserva os nós) sem encerrar sessões de terminal em execução.
 - **Terminais Multi-Provider** — Inicie **Antigravity CLI (`agy`)**, **Claude Code**, **Codex**, **Gemini CLI**, **OpenCode** ou um **Shell** local via `portable-pty` (ConPTY no Windows) e `xterm.js` v6 com suporte a truecolor e cálculo de células imune ao zoom.
+- **Sessões Persistentes, Scrollback e Hooks Auto-Configurados** — Persiste o scrollback de cada terminal em `.maestrinho/sessions/` (limite de 256 KiB com redação automática de `MAESTRINHO_TOKEN`) e retoma conversas dos agentes entre reinicializações via `providerSessionId`. A vinculação determinística acontece via `maestrinho-cli bind-session` / `hook-session` e o Broker local, e a inicialização configura de forma idempotente hooks/plugins de captura de sessão para os providers detectados (`agy`, Claude Code, Gemini CLI, Codex, OpenCode).
 - **ACL Visual por Cabos & Message Broker A2A** — Conecte cards para autorizar comunicação via IPC/Named Pipe local, com gate de aprovação manual opcional, limite de hops, rate limit e pausa.
 - **`maestrinho-cli`, Servidor MCP e Skill Automática** — Os agentes se comunicam pelo nome legível do card via `maestrinho-cli` (adicionado automaticamente ao `PATH`) ou pelo servidor stdio `maestrinho-mcp` ([guia de configuração](docs/mcp-setup.md)). Ao abrir, o app instala/atualiza automaticamente a skill `maestrinho` em `~/.gemini/config/skills/`, `~/.claude/skills/` e `~/.agents/skills/`.
-- **Sidebar de Projetos e Floors (Git Worktrees)** — Alterne entre projetos salvos no menu lateral esquerdo e gerencie **Floors** isolados no drawer minimizável à direita.
+- **Sidebar de Projetos, Floors (Git Worktrees) & Floor Landing** — Alterne entre projetos salvos no menu lateral esquerdo, gerencie **Floors** isolados no drawer direito e integre mudanças com **Floor Landing** (diff visual arquivo a arquivo, merge assistido com `--no-ff`, `squash` ou `rebase`, abertura de PR no GitHub em 1 clique via `gh` e limpeza segura de worktree/scrollback).
+- **File Tree Sincronizada** — Explorador de arquivos do Floor em tempo real apoiado em file watcher Rust (`notify`), com filtro de diretórios, alternância de arquivos ocultos, pré-visualização inline, cópia de caminho e contenção contra symlinks/NTFS junctions.
 - **Notas Markdown Bidirecionais e Roles Portáteis** — Edite notas locais sincronizadas por file watcher e defina roles reutilizáveis em `.maestrinho/roles/`, além de leitura de `AGENTS.md` / `CLAUDE.md`.
 - **Instaladores Windows Tudo-em-Um** — O Tauri v2 empacota `maestrinho.exe`, `maestrinho-cli.exe` e `maestrinho-mcp.exe` juntos nos instaladores NSIS (`.exe`) e MSI.
 
@@ -28,11 +30,11 @@ Organize múltiplos agentes CLI lado a lado em um canvas 2D, conecte cards com c
 
 | Caminho | Descrição |
 | --- | --- |
-| `src/` | Interface React 19 + TypeScript + Tailwind v4 + Zustand, canvas espacial, gerenciador de sessões `xterm.js`, notas e modal de roles |
-| `src-tauri/src/` | Backend Rust: gerenciador PTY (`portable-pty`), broker A2A e wakeup dispatcher, Floors Git worktree, registro de providers, watcher de notas, roles portáteis e instalador automático da skill |
+| `src/` | Interface React 19 + TypeScript + Tailwind v4 + Zustand, canvas espacial & Bands, gerenciador de sessões e scrollback `xterm.js`, drawer File Tree sincronizada, modal de Floor Landing, notas e modal de roles |
+| `src-tauri/src/` | Backend Rust: gerenciador PTY (`portable-pty`), broker A2A e wakeup dispatcher, Floors Git worktree & Landing, File Tree sincronizada (`notify`), persistência de sessões/scrollback, registro de providers, auto-configuração de hooks/plugins, watcher de notas, roles portáteis e instalador automático da skill |
 | `src-tauri/src/bin/` | Binários auxiliares empacotados com o app: `maestrinho-cli` e `maestrinho-mcp` |
 | `docs/mcp-setup.md` | Guia de configuração do MCP stdio local para `agy`, Claude Code e Codex |
-| `.maestrinho/` | Estado local de workspace, notas e roles de cada projeto do usuário (ignorado neste repositório) |
+| `.maestrinho/` | Estado local de workspace (incluindo Bands), scrollbacks de terminais (`sessions/`), notas e roles de cada projeto do usuário (ignorado neste repositório) |
 
 ## Pré-requisitos
 
@@ -75,11 +77,14 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 As próximas funcionalidades e marcos planejados estão registrados nas [GitHub Issues](https://github.com/PatrikMaltacm/maestrinho/issues):
 
-- Árvore de arquivos (File Tree) sincronizada com file watcher
-- Bands para agrupamento visual e lógico de agentes no canvas
-- Floor Landing (diff visual, merge assistido e abertura de PR em 1 clique)
-- Persistência e retomada de conversas/scrollback por agente e terminal
-- Maestro Mode, portais web embutidos e backends remotos (WSL/SSH/Docker)
+- **Maestro Mode** — Orquestração de alto nível e fluxos multi-agente automatizados
+- **Portais Web embutidos** — Child webviews dentro do canvas espacial
+- **Backends Remotos** — Alvos de execução em WSL, SSH e Docker
+- **Controle Remoto** e empacotamento multiplataforma (macOS / Linux)
+
+## Changelog
+
+Veja [CHANGELOG.md](CHANGELOG.md) para o resumo das mudanças em cada versão.
 
 ## Como contribuir
 
