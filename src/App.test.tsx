@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 import { useAppStore } from './store/useAppStore';
 import { WORKSPACE_SCHEMA_VERSION, type Workspace } from './types/workspace';
 import * as workspaceClient from './lib/workspaceClient';
 import * as projectsClient from './lib/projectsClient';
 import * as floorsClient from './lib/floorsClient';
+import * as sessionsClient from './lib/sessionsClient';
 
 vi.mock('./lib/workspaceClient', () => ({
   pickProjectRoot: vi.fn(),
@@ -59,6 +60,16 @@ vi.mock('./lib/providersClient', async () => {
   };
 });
 
+vi.mock('./lib/sessionsClient', async () => {
+  const actual = await vi.importActual<typeof import('./lib/sessionsClient')>(
+    './lib/sessionsClient',
+  );
+  return {
+    ...actual,
+    onSessionBound: vi.fn(async () => () => undefined),
+  };
+});
+
 const mockedPick = vi.mocked(workspaceClient.pickProjectRoot);
 const mockedOpen = vi.mocked(workspaceClient.openWorkspace);
 const mockedSave = vi.mocked(workspaceClient.saveWorkspace);
@@ -69,6 +80,7 @@ const mockedRemoveProject = vi.mocked(projectsClient.removeProject);
 const mockedListFloors = vi.mocked(floorsClient.listFloors);
 const mockedCreateFloor = vi.mocked(floorsClient.createFloor);
 const mockedRemoveFloor = vi.mocked(floorsClient.removeFloor);
+const mockedOnSessionBound = vi.mocked(sessionsClient.onSessionBound);
 
 function createSampleWorkspace(overrides: Partial<Workspace> = {}): Workspace {
   return {
@@ -524,5 +536,102 @@ describe('App — Sidebar de Projetos, Persistência e Drawer de Floors', () => 
         screen.queryByRole('button', { name: 'Remover floor Auth' }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it('escuta session:bound filtrando por projectRoot, deduplica e faz flush de save pendente em beforeunload/unmount', async () => {
+    let sessionBoundHandler:
+      | ((event: sessionsClient.SessionBoundEvent) => void)
+      | null = null;
+    const unlistenSpy = vi.fn();
+    mockedOnSessionBound.mockImplementationOnce(async (handler) => {
+      sessionBoundHandler = handler;
+      return unlistenSpy;
+    });
+    mockedSave.mockResolvedValue(undefined);
+
+    const ws = createSampleWorkspace();
+    ws.floors[0]!.nodes.push({
+      id: 'n2',
+      title: 'QA',
+      kind: 'agent',
+      x: 320,
+      y: 0,
+      width: 300,
+      height: 200,
+      provider: null,
+      contentRef: null,
+      metadata: { providerSessionId: 'sess-deterministic' },
+    });
+
+    useAppStore.setState({
+      projectsBootstrapped: true,
+      projects: [
+        {
+          id: 'proj-1',
+          name: ws.name,
+          projectRoot: ws.projectRoot,
+          lastOpenedAt: '2026-12-23T00:00:00Z',
+        },
+      ],
+      activeProjectId: 'proj-1',
+      workspace: ws,
+    });
+
+    const { unmount } = render(<App />);
+
+    await waitFor(() => {
+      expect(sessionBoundHandler).not.toBeNull();
+    });
+
+    // Evento de outro projectRoot deve ser ignorado.
+    act(() => {
+      sessionBoundHandler?.({
+        projectRoot: 'D:\\Projetos\\Outro',
+        floorId: 'floor-ground',
+        nodeId: 'n1',
+        providerSessionId: 'sess-other-project',
+      });
+    });
+    expect(
+      useAppStore.getState().workspace?.floors[0]?.nodes[0]?.metadata
+        .providerSessionId,
+    ).toBeUndefined();
+    expect(mockedSave).not.toHaveBeenCalled();
+
+    // Evento do mesmo projectRoot atualiza n1, remove duplicata de n2 e salva imediatamente.
+    act(() => {
+      sessionBoundHandler?.({
+        projectRoot: ws.projectRoot,
+        floorId: 'floor-ground',
+        nodeId: 'n1',
+        providerSessionId: 'sess-deterministic',
+      });
+    });
+    expect(
+      useAppStore.getState().workspace?.floors[0]?.nodes[0]?.metadata
+        .providerSessionId,
+    ).toBe('sess-deterministic');
+    expect(
+      useAppStore.getState().workspace?.floors[0]?.nodes[1]?.metadata
+        .providerSessionId,
+    ).toBeUndefined();
+    expect(mockedSave).toHaveBeenCalledTimes(1);
+
+    // Alteracao com debounce pendente deve ser persistida no beforeunload (sem descartar).
+    act(() => {
+      useAppStore.getState().moveCanvasNode('n1', 75, 50);
+    });
+    expect(mockedSave).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event('beforeunload'));
+    expect(mockedSave).toHaveBeenCalledTimes(2);
+
+    // Alteracao pendente tambem faz flush no unmount e remove listener.
+    act(() => {
+      useAppStore.getState().moveCanvasNode('n1', 90, 60);
+    });
+    expect(mockedSave).toHaveBeenCalledTimes(2);
+    unmount();
+    expect(mockedSave).toHaveBeenCalledTimes(3);
+    expect(unlistenSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -13,6 +13,11 @@ When `MAESTRINHO_IPC_ADDR` and `MAESTRINHO_TOKEN` are set in your environment, y
 - Your own identity is exposed via `MAESTRINHO_NODE_NAME` (human-readable name) and `MAESTRINHO_NODE_ID` (node id).
 - Never print, log, or leak `MAESTRINHO_TOKEN`.
 
+## Role & Session Context
+
+- When `MAESTRINHO_ROLE_ID` and `MAESTRINHO_ROLE_PATH` are set in your environment, read the Role JSON file at `MAESTRINHO_ROLE_PATH` right when starting your session and follow its `systemPrompt`, `description`, and instructions.
+- `.maestrinho/sessions/*.log` stores **only raw visual terminal scrollback** (rendered PTY output) for UI continuity. It is NOT structured conversation history or authoritative agent memory — do not treat it as persistent session state.
+
 ## Commands
 
 Add `--json` before any subcommand for structured JSON output. Run `maestrinho-cli --help` for full flag details.

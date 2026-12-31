@@ -7,9 +7,10 @@ import { FloorLandingModal } from './components/FloorLandingModal';
 import { FloorsSidebar } from './components/FloorsSidebar';
 import { RemoveFloorDialog } from './components/RemoveFloorDialog';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
+import { onSessionBound } from './lib/sessionsClient';
 import {
-  cancelPendingWorkspaceSave,
   clearAllEdgePulseTimers,
+  flushPendingWorkspaceSave,
   useAppStore,
 } from './store/useAppStore';
 
@@ -50,13 +51,58 @@ export default function App() {
     void bootstrapProjects();
   }, [bootstrapProjects]);
 
-  useEffect(
-    () => () => {
-      cancelPendingWorkspaceSave();
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    void onSessionBound((payload) => {
+      const currentWorkspace = useAppStore.getState().workspace;
+      if (
+        !currentWorkspace ||
+        payload.projectRoot !== currentWorkspace.projectRoot
+      ) {
+        return;
+      }
+      const providerSessionId = payload.providerSessionId.trim();
+      if (!providerSessionId) {
+        return;
+      }
+      useAppStore
+        .getState()
+        .updateCanvasNodeMetadata(
+          payload.nodeId,
+          { providerSessionId },
+          { immediate: true },
+        );
+    })
+      .then((fn) => {
+        if (!active) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+      })
+      .catch(() => {
+        // Ignore Tauri event listener setup outside Tauri runtime (e.g., standalone browser/tests).
+      });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      void flushPendingWorkspaceSave();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      void flushPendingWorkspaceSave();
       clearAllEdgePulseTimers();
-    },
-    [],
-  );
+    };
+  }, []);
 
   if (projects.length === 0 && !workspace) {
     return (

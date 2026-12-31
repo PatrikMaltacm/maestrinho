@@ -14,7 +14,7 @@ pub mod skills;
 
 use std::sync::{Arc, Mutex};
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[tauri::command]
 fn health_check() -> &'static str {
@@ -69,6 +69,7 @@ pub fn run() {
     ));
     let provider_registry = Arc::new(providers::ProviderRegistry::default_system());
 
+    let broker_for_events = Arc::clone(&message_broker);
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -131,6 +132,11 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
+
+    let app_handle_for_session_bound = app.handle().clone();
+    broker_for_events.set_on_provider_session_bound(Arc::new(move |event| {
+        let _ = app_handle_for_session_bound.emit(broker::SESSION_BOUND_EVENT_NAME, event);
+    }));
 
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {

@@ -28,6 +28,18 @@ pub const ENV_NODE_ID: &str = "MAESTRINHO_NODE_ID";
 pub const ENV_NODE_NAME: &str = "MAESTRINHO_NODE_NAME";
 pub const ENV_IPC_ADDR: &str = "MAESTRINHO_IPC_ADDR";
 pub const ENV_TOKEN: &str = "MAESTRINHO_TOKEN";
+pub const SESSION_BOUND_EVENT_NAME: &str = "session:bound";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSessionBoundEvent {
+    pub project_root: String,
+    pub floor_id: String,
+    pub node_id: String,
+    pub provider_session_id: String,
+}
+
+pub type ProviderSessionBoundCallback = Arc<dyn Fn(ProviderSessionBoundEvent) + Send + Sync>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +72,7 @@ struct BrokerInner {
     floors: HashMap<String, FloorTopology>,
     tokens: HashMap<String, NodeTokenEntry>,
     session_to_node: HashMap<String, String>,
+    provider_sessions: BTreeMap<String, String>,
     node_statuses: BTreeMap<String, AgentNodeStatus>,
     state: PersistedBrokerState,
     rate_limiter: SlidingRateLimiter,
@@ -92,6 +105,22 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+fn authenticate_by_token(
+    tokens: &HashMap<String, NodeTokenEntry>,
+    token: &str,
+) -> Option<(String, String)> {
+    if token.is_empty() {
+        return None;
+    }
+    let mut matched: Option<(String, String)> = None;
+    for (node_id, entry) in tokens {
+        if constant_time_eq(&entry.token, token) {
+            matched = Some((node_id.clone(), entry.floor_id.clone()));
+        }
+    }
+    matched
 }
 
 fn generate_message_id() -> String {
@@ -271,6 +300,7 @@ fn resolve_authorized_recipient<'a>(
 
 pub struct MessageBroker {
     inner: Mutex<BrokerInner>,
+    on_provider_session_bound: Mutex<Option<ProviderSessionBoundCallback>>,
     max_hops: u32,
     max_messages_per_minute: usize,
 }
@@ -318,9 +348,34 @@ impl MessageBroker {
     pub fn new(max_hops: u32, max_messages_per_minute: usize) -> Self {
         Self {
             inner: Mutex::new(BrokerInner::default()),
+            on_provider_session_bound: Mutex::new(None),
             max_hops,
             max_messages_per_minute,
         }
+    }
+
+    pub fn set_on_provider_session_bound(&self, callback: ProviderSessionBoundCallback) {
+        *self
+            .on_provider_session_bound
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(callback);
+    }
+
+    pub fn provider_session_for_node(&self, node_id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .provider_sessions
+            .get(node_id)
+            .cloned()
+    }
+
+    pub fn provider_sessions(&self) -> BTreeMap<String, String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .provider_sessions
+            .clone()
     }
 
     pub fn set_ipc_addr(&self, addr: String) {
@@ -357,6 +412,7 @@ impl MessageBroker {
             guard.floors.clear();
             guard.tokens.clear();
             guard.session_to_node.clear();
+            guard.provider_sessions.clear();
             guard.node_statuses.clear();
         }
         guard
@@ -373,6 +429,7 @@ impl MessageBroker {
         }
         let token = generate_secure_token()?;
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.provider_sessions.remove(node_id);
         guard.tokens.insert(
             node_id.to_string(),
             NodeTokenEntry {
@@ -431,6 +488,7 @@ impl MessageBroker {
     pub fn revoke_node_token(&self, node_id: &str) {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         guard.tokens.remove(node_id);
+        guard.provider_sessions.remove(node_id);
         guard.node_statuses.remove(node_id);
         guard.session_to_node.retain(|_, n| n != node_id);
     }
@@ -439,6 +497,7 @@ impl MessageBroker {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(node_id) = guard.session_to_node.remove(session_id) {
             guard.tokens.remove(&node_id);
+            guard.provider_sessions.remove(&node_id);
             guard.node_statuses.remove(&node_id);
         }
     }
@@ -518,6 +577,7 @@ impl MessageBroker {
             .collect();
         for node_id in removed_nodes {
             guard.tokens.remove(&node_id);
+            guard.provider_sessions.remove(&node_id);
             guard.node_statuses.remove(&node_id);
             guard.session_to_node.retain(|_, n| n != &node_id);
         }
@@ -623,6 +683,13 @@ impl MessageBroker {
     }
 
     fn dispatch(&self, req: BrokerRequest) -> Result<serde_json::Value, BrokerError> {
+        if let BrokerCommand::BindProviderSession {
+            provider_session_id,
+        } = req.command
+        {
+            return self.handle_bind_provider_session(&req.token, &provider_session_id);
+        }
+
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
 
         // Constant-time authentication bound to exact `from` node ID (prevents spoofing).
@@ -850,7 +917,69 @@ impl MessageBroker {
                 guard.node_statuses.insert(req.from.clone(), status);
                 Ok(serde_json::json!({ "nodeId": req.from, "status": status }))
             }
+            BrokerCommand::BindProviderSession { .. } => unreachable!("handled above"),
         }
+    }
+
+    fn handle_bind_provider_session(
+        &self,
+        token: &str,
+        raw_provider_session_id: &str,
+    ) -> Result<serde_json::Value, BrokerError> {
+        let (event, response) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+
+            // Authenticate exclusively via MAESTRINHO_TOKEN in constant time (1:1 node_id & floor_id).
+            let Some((node_id, floor_id)) = authenticate_by_token(&guard.tokens, token) else {
+                return Err(BrokerError::Unauthorized(
+                    "token inválido ou ausente para vincular sessão".to_string(),
+                ));
+            };
+
+            let validated_id = crate::providers::validate_session_id(raw_provider_session_id)
+                .map_err(|err| BrokerError::InvalidPayload(err.to_string()))?;
+
+            // Guarantee uniqueness across the workspace/floor by clearing stale associations.
+            guard
+                .provider_sessions
+                .retain(|existing_node, existing_sid| {
+                    existing_node == &node_id || existing_sid != &validated_id
+                });
+            guard
+                .provider_sessions
+                .insert(node_id.clone(), validated_id.clone());
+
+            let project_root = guard
+                .floors
+                .get(&floor_id)
+                .map(|topo| topo.project_root.clone())
+                .or_else(|| guard.project_root.clone())
+                .unwrap_or_default();
+
+            let event = ProviderSessionBoundEvent {
+                project_root,
+                floor_id: floor_id.clone(),
+                node_id: node_id.clone(),
+                provider_session_id: validated_id.clone(),
+            };
+            let response = serde_json::json!({
+                "nodeId": node_id,
+                "floorId": floor_id,
+                "providerSessionId": validated_id,
+            });
+            (event, response)
+        };
+
+        let callback = self
+            .on_provider_session_bound
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(cb) = callback {
+            cb(event);
+        }
+
+        Ok(response)
     }
 }
 
@@ -1738,5 +1867,102 @@ mod tests {
             }
             other => panic!("expected AclDenied, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn bind_provider_session_authenticates_by_token_validates_deduplicates_and_emits() {
+        let dir = TempDirGuard::new("bind-session");
+        let root = dir.path().to_string_lossy().into_owned();
+        let broker = MessageBroker::default();
+        let received = Arc::new(Mutex::new(Vec::<ProviderSessionBoundEvent>::new()));
+        let received_cb = Arc::clone(&received);
+        broker.set_on_provider_session_bound(Arc::new(move |event| {
+            received_cb.lock().unwrap().push(event);
+        }));
+
+        broker
+            .sync_topology(setup_topology(dir.path(), vec![]))
+            .expect("sync");
+        let qa_tok = broker.issue_node_token("qa", "floor-ground").expect("qa");
+        let dev_tok = broker.issue_node_token("dev", "floor-ground").expect("dev");
+
+        // Invalid token is rejected.
+        let bad_tok = broker.handle_request(BrokerRequest {
+            token: "invalid-token".to_string(),
+            from: "qa".to_string(),
+            command: BrokerCommand::BindProviderSession {
+                provider_session_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+            },
+        });
+        assert!(!bad_tok.ok);
+        assert!(matches!(bad_tok.error, Some(BrokerError::Unauthorized(_))));
+
+        // Invalid session IDs (leading dash, whitespace, batch metachars) are rejected.
+        for invalid in ["", "-resume", "has space", "abc&calc", "abc|dir"] {
+            let res = broker.handle_request(BrokerRequest {
+                token: qa_tok.clone(),
+                from: String::new(),
+                command: BrokerCommand::BindProviderSession {
+                    provider_session_id: invalid.to_string(),
+                },
+            });
+            assert!(!res.ok, "expected failure for '{invalid}'");
+            assert!(matches!(res.error, Some(BrokerError::InvalidPayload(_))));
+        }
+        assert!(received.lock().unwrap().is_empty());
+
+        // Authenticates strictly via token: even with spoofed `from: "dev"`, binds to `qa`.
+        let sid = "550e8400-e29b-41d4-a716-446655440000";
+        let bound_qa = broker.handle_request(BrokerRequest {
+            token: qa_tok.clone(),
+            from: "dev".to_string(),
+            command: BrokerCommand::BindProviderSession {
+                provider_session_id: sid.to_string(),
+            },
+        });
+        assert!(bound_qa.ok);
+        let data = bound_qa.data.unwrap();
+        assert_eq!(data["nodeId"], "qa");
+        assert_eq!(data["floorId"], "floor-ground");
+        assert_eq!(data["providerSessionId"], sid);
+        assert_eq!(broker.provider_session_for_node("qa").as_deref(), Some(sid));
+        assert_eq!(broker.provider_session_for_node("dev"), None);
+
+        // Binding the same session ID on `dev` removes stale association from `qa`.
+        let bound_dev = broker.handle_request(BrokerRequest {
+            token: dev_tok,
+            from: String::new(),
+            command: BrokerCommand::BindProviderSession {
+                provider_session_id: sid.to_string(),
+            },
+        });
+        assert!(bound_dev.ok);
+        assert_eq!(broker.provider_session_for_node("qa"), None);
+        assert_eq!(broker.provider_session_for_node("dev").as_deref(), Some(sid));
+
+        let events = received.lock().unwrap().clone();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0],
+            ProviderSessionBoundEvent {
+                project_root: root.clone(),
+                floor_id: "floor-ground".to_string(),
+                node_id: "qa".to_string(),
+                provider_session_id: sid.to_string(),
+            }
+        );
+        assert_eq!(
+            events[1],
+            ProviderSessionBoundEvent {
+                project_root: root,
+                floor_id: "floor-ground".to_string(),
+                node_id: "dev".to_string(),
+                provider_session_id: sid.to_string(),
+            }
+        );
+
+        // Revoking token clears provider_sessions entry.
+        broker.revoke_node_token("dev");
+        assert!(broker.provider_sessions().is_empty());
     }
 }

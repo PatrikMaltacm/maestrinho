@@ -80,6 +80,10 @@ export interface CreateProjectParams {
   projectRoot: string;
 }
 
+export interface UpdateNodeMetadataOptions {
+  immediate?: boolean;
+}
+
 interface PendingSaveTarget {
   workspaceId: string;
   projectRoot: string;
@@ -112,6 +116,48 @@ export function cancelPendingWorkspaceSave(): void {
     pendingSaveTimer = null;
   }
   pendingSaveTarget = null;
+}
+
+function persistWorkspaceForTarget(
+  get: () => AppState,
+  target: PendingSaveTarget,
+  workspace: Workspace,
+): Promise<void> {
+  if (
+    workspace.id !== target.workspaceId ||
+    workspace.projectRoot !== target.projectRoot
+  ) {
+    return Promise.resolve();
+  }
+  return saveWorkspace(workspace.projectRoot, workspace).catch(
+    (err: unknown) => {
+      const latest = get().workspace;
+      if (latest && latest.id === target.workspaceId) {
+        useAppStore.setState({ error: formatErrorMessage(err) });
+      }
+    },
+  );
+}
+
+export function flushPendingWorkspaceSave(): Promise<void> {
+  if (pendingSaveTimer === null || !pendingSaveTarget) {
+    return Promise.resolve();
+  }
+  const scheduled = pendingSaveTarget;
+  clearTimeout(pendingSaveTimer);
+  pendingSaveTimer = null;
+  pendingSaveTarget = null;
+
+  const current = useAppStore.getState().workspace;
+  if (
+    !current ||
+    current.id !== scheduled.workspaceId ||
+    current.projectRoot !== scheduled.projectRoot
+  ) {
+    return Promise.resolve();
+  }
+
+  return persistWorkspaceForTarget(useAppStore.getState, scheduled, current);
 }
 
 interface AppState {
@@ -169,6 +215,7 @@ interface AppState {
   updateCanvasNodeMetadata: (
     nodeId: string,
     patch: Record<string, string | null>,
+    options?: UpdateNodeMetadataOptions,
   ) => void;
   moveCanvasNode: (nodeId: string, x: number, y: number) => void;
   resizeCanvasNode: (nodeId: string, width: number, height: number) => void;
@@ -237,20 +284,11 @@ function scheduleDebouncedSave(get: () => AppState, target: PendingSaveTarget): 
 
     const current = get().workspace;
     // Never flush a debounced write onto a different workspace after switching projects.
-    if (
-      !current ||
-      current.id !== scheduled.workspaceId ||
-      current.projectRoot !== scheduled.projectRoot
-    ) {
+    if (!current) {
       return;
     }
 
-    void saveWorkspace(current.projectRoot, current).catch((err: unknown) => {
-      const latest = get().workspace;
-      if (latest && latest.id === scheduled.workspaceId) {
-        useAppStore.setState({ error: formatErrorMessage(err) });
-      }
-    });
+    void persistWorkspaceForTarget(get, scheduled, current);
   }, WORKSPACE_SAVE_DEBOUNCE_MS);
 }
 
@@ -801,7 +839,7 @@ export const useAppStore = create<AppState>((set, get) => {
     return { ok: true };
   },
 
-  updateCanvasNodeMetadata: (nodeId, patch) => {
+  updateCanvasNodeMetadata: (nodeId, patch, options) => {
     const workspace = get().workspace;
     if (!workspace) {
       return;
@@ -810,11 +848,34 @@ export const useAppStore = create<AppState>((set, get) => {
     if (entries.length === 0) {
       return;
     }
+    const targetExists = workspace.floors.some((floor) =>
+      floor.nodes.some((node) => node.id === nodeId),
+    );
+    if (!targetExists) {
+      return;
+    }
+
+    const incomingSessionId =
+      typeof patch.providerSessionId === 'string'
+        ? patch.providerSessionId.trim()
+        : '';
+
     let changed = false;
+    let providerSessionIdChanged = false;
     const floors = workspace.floors.map((floor) => {
       let floorChanged = false;
       const nodes = floor.nodes.map((node) => {
         if (node.id !== nodeId) {
+          if (
+            incomingSessionId &&
+            node.metadata.providerSessionId?.trim() === incomingSessionId
+          ) {
+            const nextMetadata = { ...node.metadata };
+            delete nextMetadata.providerSessionId;
+            floorChanged = true;
+            providerSessionIdChanged = true;
+            return { ...node, metadata: nextMetadata };
+          }
           return node;
         }
         const nextMetadata = { ...node.metadata };
@@ -832,10 +893,16 @@ export const useAppStore = create<AppState>((set, get) => {
             if (hasOwn) {
               delete nextMetadata[key];
               nodeChanged = true;
+              if (key === 'providerSessionId') {
+                providerSessionIdChanged = true;
+              }
             }
           } else if (!hasOwn || nextMetadata[key] !== value) {
             nextMetadata[key] = value;
             nodeChanged = true;
+            if (key === 'providerSessionId') {
+              providerSessionIdChanged = true;
+            }
           }
         }
         if (!nodeChanged) {
@@ -859,10 +926,16 @@ export const useAppStore = create<AppState>((set, get) => {
       updatedAt: new Date().toISOString(),
     };
     set({ workspace: updated });
-    scheduleDebouncedSave(get, {
+    const target: PendingSaveTarget = {
       workspaceId: updated.id,
       projectRoot: updated.projectRoot,
-    });
+    };
+    if (options?.immediate || providerSessionIdChanged) {
+      cancelPendingWorkspaceSave();
+      void persistWorkspaceForTarget(get, target, updated);
+    } else {
+      scheduleDebouncedSave(get, target);
+    }
   },
 
   moveCanvasNode: (nodeId, x, y) => {
