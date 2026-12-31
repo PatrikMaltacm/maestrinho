@@ -5,6 +5,18 @@ All notable changes to **maestrinho** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-31
+
+### Added
+
+- **In-App Auto-Updater (`tauri-plugin-updater` + `tauri-plugin-process`):** Silent background check on startup, manual check button and current version indicator in the sidebar footer, dismissible floating update banner, update modal with release notes and download progress bar, automatic workspace save flush before installing, and one-click restart into the new version.
+- **Signed Updater Releases:** Added `src-tauri/tauri.release.conf.json` to keep local contributor builds working without a private key while CI generates Ed25519 `.sig` signatures and `latest.json` (`windows-x86_64`, `windows-x86_64-nsis`, `windows-x86_64-msi`) for GitHub Releases.
+
+### Security
+
+- Configured Ed25519 public key verification for in-app updates via `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
+- Restricted capabilities to `updater:default` and `process:allow-restart`.
+
 ## [0.1.0] - 2026-12-31
 
 Initial open-source release of **maestrinho**.

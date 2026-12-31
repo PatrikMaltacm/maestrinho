@@ -1,12 +1,15 @@
 import { useEffect } from 'react';
 import { ActiveFloorStage } from './components/ActiveFloorStage';
+import { AppUpdateModal } from './components/AppUpdateModal';
 import { CreateFloorModal } from './components/CreateFloorModal';
 import { CreateProjectModal } from './components/CreateProjectModal';
 import { EmptyWorkspaceView } from './components/EmptyWorkspaceView';
 import { FloorLandingModal } from './components/FloorLandingModal';
 import { FloorsSidebar } from './components/FloorsSidebar';
+import { CloseIcon, DownloadIcon } from './components/Icons';
 import { RemoveFloorDialog } from './components/RemoveFloorDialog';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
+import { useAppUpdater } from './hooks/useAppUpdater';
 import { onSessionBound } from './lib/sessionsClient';
 import {
   clearAllEdgePulseTimers,
@@ -46,6 +49,7 @@ export default function App() {
   const completeFloorLanding = useAppStore(
     (state) => state.completeFloorLanding,
   );
+  const updater = useAppUpdater();
 
   useEffect(() => {
     void bootstrapProjects();
@@ -104,6 +108,61 @@ export default function App() {
     };
   }, []);
 
+  const updaterOverlay = (
+    <>
+      {updater.bannerVisible && updater.availableUpdate && (
+        <div
+          data-testid="app-update-banner"
+          role="status"
+          className="fixed right-4 bottom-4 z-40 flex items-center gap-3 rounded-xl border border-emerald-500/35 bg-zinc-900/95 px-3.5 py-2.5 text-xs text-zinc-100 shadow-2xl shadow-black/60 backdrop-blur-xs"
+        >
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+            <DownloadIcon className="h-3.5 w-3.5" />
+          </span>
+          <div className="min-w-0">
+            <p className="font-medium text-zinc-100">
+              Nova versão disponível:{' '}
+              <span className="font-mono text-emerald-300">
+                v{updater.availableUpdate.version}
+              </span>
+            </p>
+            <p className="text-[11px] text-zinc-400">
+              Instalada: v{updater.availableUpdate.currentVersion}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="app-update-banner-open-btn"
+            onClick={updater.openModal}
+            className="shrink-0 rounded-md bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-zinc-950 transition hover:bg-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-300"
+          >
+            Ver e atualizar
+          </button>
+          <button
+            type="button"
+            data-testid="app-update-banner-dismiss-btn"
+            onClick={updater.dismissBanner}
+            aria-label="Dispensar aviso de atualização"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-white/[0.08] hover:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-white/20"
+          >
+            <CloseIcon className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
+      {updater.modalOpen && updater.availableUpdate && (
+        <AppUpdateModal
+          update={updater.availableUpdate}
+          status={updater.status}
+          progress={updater.progress}
+          error={updater.error}
+          onClose={updater.closeModal}
+          onInstall={() => void updater.installUpdate()}
+        />
+      )}
+    </>
+  );
+
   if (projects.length === 0 && !workspace) {
     return (
       <>
@@ -122,6 +181,7 @@ export default function App() {
             onSubmit={createProject}
           />
         )}
+        {updaterOverlay}
       </>
     );
   }
@@ -146,6 +206,14 @@ export default function App() {
         projects={projects}
         activeProjectId={activeProjectId}
         isBusy={isBusy}
+        updater={{
+          status: updater.status,
+          currentVersion: updater.currentVersion,
+          availableVersion: updater.availableUpdate?.version ?? null,
+          error: updater.error,
+          onCheckNow: () => void updater.checkNow({ manual: true }),
+          onOpenModal: updater.openModal,
+        }}
         onSelectProject={(projectId) => void selectProject(projectId)}
         onOpenCreateProject={() => setCreateProjectOpen(true)}
         onRemoveProject={(projectId) => void removeProject(projectId)}
@@ -252,6 +320,8 @@ export default function App() {
           }}
         />
       )}
+
+      {updaterOverlay}
     </div>
   );
 }

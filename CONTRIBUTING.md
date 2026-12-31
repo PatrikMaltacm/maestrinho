@@ -68,4 +68,5 @@ Windows x64 installers are built and attached to a **Draft Release** automatical
 
 - Update the version consistently in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` (under `[package]`).
 - Push a matching `vX.Y.Z` tag (e.g., `v0.1.0`) or trigger the **Release** workflow manually via `workflow_dispatch`.
-- The pipeline verifies all tests and manifest versions, builds `maestrinho.exe`, `maestrinho-cli.exe`, and `maestrinho-mcp.exe`, packages NSIS + MSI installers, generates `SHA256SUMS.txt` and GitHub Build Provenance Attestations, and creates (or updates) a Draft Release for maintainer review.
+- The pipeline verifies all tests and manifest versions, builds `maestrinho.exe`, `maestrinho-cli.exe`, and `maestrinho-mcp.exe`, packages signed NSIS + MSI installers using `src-tauri/tauri.release.conf.json` (requiring the `TAURI_SIGNING_PRIVATE_KEY` repository secret; optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`), generates `SHA256SUMS.txt`, `latest.json`, and GitHub Build Provenance Attestations, and creates (or updates) a Draft Release for maintainer review.
+- Regular local contributor builds (`npx tauri build`) do not require a signing key because `createUpdaterArtifacts` is isolated in `src-tauri/tauri.release.conf.json`.

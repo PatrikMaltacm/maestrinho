@@ -368,3 +368,12 @@ export function FileTreeIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
     </svg>
   );
 }
+
+export function DownloadIcon({ className = 'h-3.5 w-3.5' }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M8 2.4v7.6M5 7.2l3 3 3-3" />
+      <path d="M2.8 11.4v1.4a1 1 0 0 0 1 1h8.4a1 1 0 0 0 1-1v-1.4" />
+    </svg>
+  );
+}

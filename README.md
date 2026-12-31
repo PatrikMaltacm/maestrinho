@@ -25,7 +25,7 @@ Arrange multiple CLI agents side by side on a 2D canvas, connect them with visua
 - **Multi-Project Sidebar, Git Worktree Floors & Floor Landing** — Switch between saved projects from the left sidebar, manage isolated Git worktree **Floors** from the right drawer, and land work with **Floor Landing** (file-by-file visual diff, assisted merge with `--no-ff`, `squash`, or `rebase`, 1-click GitHub PR creation via `gh`, and safe worktree/scrollback cleanup).
 - **Synchronized File Tree Drawer** — Real-time Floor file explorer backed by a Rust `notify` watcher, with directory filtering, hidden-file toggle, inline file preview, path copy, and symlink/NTFS junction containment.
 - **Bidirectional Markdown Notes & Portable Roles** — Edit local Markdown notes synced with filesystem watchers and define reusable agent roles in `.maestrinho/roles/` alongside `AGENTS.md` / `CLAUDE.md` discovery.
-- **All-in-One Windows Installers** — Tauri v2 bundles `maestrinho.exe`, `maestrinho-cli.exe`, and `maestrinho-mcp.exe` together in both NSIS (`.exe`) and MSI installers.
+- **All-in-One Windows Installers & In-App Updates** — Tauri v2 bundles `maestrinho.exe`, `maestrinho-cli.exe`, and `maestrinho-mcp.exe` together in both NSIS (`.exe`) and MSI installers, with Ed25519-signed in-app update checks and installation via GitHub Releases (`latest.json`).
 
 ## Architecture
 

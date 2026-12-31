@@ -25,7 +25,7 @@ Organize múltiplos agentes CLI lado a lado em um canvas 2D, conecte cards com c
 - **Sidebar de Projetos, Floors (Git Worktrees) & Floor Landing** — Alterne entre projetos salvos no menu lateral esquerdo, gerencie **Floors** isolados no drawer direito e integre mudanças com **Floor Landing** (diff visual arquivo a arquivo, merge assistido com `--no-ff`, `squash` ou `rebase`, abertura de PR no GitHub em 1 clique via `gh` e limpeza segura de worktree/scrollback).
 - **File Tree Sincronizada** — Explorador de arquivos do Floor em tempo real apoiado em file watcher Rust (`notify`), com filtro de diretórios, alternância de arquivos ocultos, pré-visualização inline, cópia de caminho e contenção contra symlinks/NTFS junctions.
 - **Notas Markdown Bidirecionais e Roles Portáteis** — Edite notas locais sincronizadas por file watcher e defina roles reutilizáveis em `.maestrinho/roles/`, além de leitura de `AGENTS.md` / `CLAUDE.md`.
-- **Instaladores Windows Tudo-em-Um** — O Tauri v2 empacota `maestrinho.exe`, `maestrinho-cli.exe` e `maestrinho-mcp.exe` juntos nos instaladores NSIS (`.exe`) e MSI.
+- **Instaladores Windows Tudo-em-Um & Atualização no App** — O Tauri v2 empacota `maestrinho.exe`, `maestrinho-cli.exe` e `maestrinho-mcp.exe` juntos nos instaladores NSIS (`.exe`) e MSI, com verificação e instalação de atualizações assinadas (Ed25519) direto pelo app via GitHub Releases (`latest.json`).
 
 ## Arquitetura
 

@@ -4,6 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
+| `0.2.x` | Yes |
 | `0.1.x` | Yes |
 
 ## Reporting a Vulnerability
@@ -30,3 +31,4 @@ maestrinho is designed around local-first execution and strict isolation boundar
 - **Scrollback Redaction & Bounds:** Terminal scrollback persistence (`.maestrinho/sessions/`) redacts `MAESTRINHO_TOKEN=` values to `[REDACTED]` before writing to disk, validates strict node IDs, and caps files at `256 KiB`.
 - **File Tree & Floor Landing Containment:** Directory browsing, file previews, and Git worktree landing validate paths against traversal and symlink/NTFS junction escapes, validate Git refs, and execute `git`/`gh` using separate `argv` arguments.
 - **Non-Destructive Hook Auto-Configuration:** Startup hook/plugin synchronization (`src-tauri/src/hooks/mod.rs`) is idempotent, skips providers that are neither installed nor configured (avoiding `HOME` pollution), and never writes tokens to provider config files.
+- **Signed In-App Updates:** `tauri-plugin-updater` validates every downloaded installer against the embedded Ed25519 public key (`plugins.updater.pubkey`) before installation, using the `TAURI_SIGNING_PRIVATE_KEY` CI secret only at release time.

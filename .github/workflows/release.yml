@@ -114,11 +114,18 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build release binaries & Windows installers
+      - name: Build release binaries & signed Windows installers
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw 'Missing TAURI_SIGNING_PRIVATE_KEY secret. Configure it under Settings -> Secrets and variables -> Actions to produce signed updater artifacts.'
+          }
+
           cargo build --release --bins --manifest-path src-tauri/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npx tauri build
+          npx tauri build --config src-tauri/tauri.release.conf.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           foreach ($bin in @('maestrinho.exe', 'maestrinho-cli.exe', 'maestrinho-mcp.exe')) {
@@ -128,7 +135,10 @@ jobs:
             }
           }
 
-      - name: Stage assets & generate SHA256SUMS.txt
+      - name: Stage assets, generate SHA256SUMS.txt & latest.json
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
 
@@ -138,27 +148,72 @@ jobs:
           New-Item -ItemType Directory -Path 'release-assets' | Out-Null
 
           $nsisFiles = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' -File -ErrorAction SilentlyContinue)
+          $nsisSigFiles = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe.sig' -File -ErrorAction SilentlyContinue)
           $msiFiles = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/msi' -Filter '*.msi' -File -ErrorAction SilentlyContinue)
+          $msiSigFiles = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/msi' -Filter '*.msi.sig' -File -ErrorAction SilentlyContinue)
 
           if ($nsisFiles.Count -eq 0) {
             throw 'No NSIS installer (*-setup.exe) found under src-tauri/target/release/bundle/nsis.'
           }
+          if ($nsisSigFiles.Count -eq 0) {
+            throw 'No NSIS signature (*-setup.exe.sig) found under src-tauri/target/release/bundle/nsis.'
+          }
           if ($msiFiles.Count -eq 0) {
             throw 'No MSI installer (*.msi) found under src-tauri/target/release/bundle/msi.'
           }
+          if ($msiSigFiles.Count -eq 0) {
+            throw 'No MSI signature (*.msi.sig) found under src-tauri/target/release/bundle/msi.'
+          }
 
-          foreach ($file in ($nsisFiles + $msiFiles)) {
+          $exeFile = $nsisFiles | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $exeSigFile = Get-Item -Path "$($exeFile.FullName).sig" -ErrorAction Stop
+          $msiFile = $msiFiles | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $msiSigFile = Get-Item -Path "$($msiFile.FullName).sig" -ErrorAction Stop
+
+          foreach ($file in @($exeFile, $exeSigFile, $msiFile, $msiSigFile)) {
             Copy-Item -Path $file.FullName -Destination 'release-assets'
           }
 
-          $staged = Get-ChildItem -Path 'release-assets' -File | Sort-Object Name
-          $lines = foreach ($file in $staged) {
+          $installers = Get-ChildItem -Path 'release-assets' -File | Where-Object { $_.Extension -in @('.exe', '.msi') } | Sort-Object Name
+          $lines = foreach ($file in $installers) {
             $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($file.Name)"
           }
 
-          $sumPath = Join-Path (Resolve-Path 'release-assets') 'SHA256SUMS.txt'
+          $releaseAssetsDir = (Resolve-Path 'release-assets').Path
+          $sumPath = Join-Path $releaseAssetsDir 'SHA256SUMS.txt'
           [System.IO.File]::WriteAllText($sumPath, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+
+          $tag = $env:RELEASE_TAG
+          $version = $env:RELEASE_VERSION
+          $baseUrl = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$tag"
+          $exeSig = (Get-Content -Path $exeSigFile.FullName -Raw).Trim()
+          $msiSig = (Get-Content -Path $msiSigFile.FullName -Raw).Trim()
+          $pubDate = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+
+          $latestManifest = [ordered]@{
+            version   = $version
+            notes     = "maestrinho $tag — veja as notas completas em https://github.com/$($env:GITHUB_REPOSITORY)/releases/tag/$tag"
+            pub_date  = $pubDate
+            platforms = [ordered]@{
+              'windows-x86_64'      = [ordered]@{
+                signature = $exeSig
+                url       = "$baseUrl/$($exeFile.Name)"
+              }
+              'windows-x86_64-nsis' = [ordered]@{
+                signature = $exeSig
+                url       = "$baseUrl/$($exeFile.Name)"
+              }
+              'windows-x86_64-msi'  = [ordered]@{
+                signature = $msiSig
+                url       = "$baseUrl/$($msiFile.Name)"
+              }
+            }
+          }
+
+          $latestJsonPath = Join-Path $releaseAssetsDir 'latest.json'
+          $latestJsonText = $latestManifest | ConvertTo-Json -Depth 5
+          [System.IO.File]::WriteAllText($latestJsonPath, $latestJsonText + "`n", [System.Text.UTF8Encoding]::new($false))
 
           Write-Host 'Staged release assets:'
           Get-ChildItem -Path 'release-assets' -File | Sort-Object Name | ForEach-Object {
@@ -166,6 +221,8 @@ jobs:
           }
           Write-Host 'SHA256SUMS.txt:'
           Get-Content -Path $sumPath
+          Write-Host 'latest.json:'
+          Get-Content -Path $latestJsonPath
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
@@ -209,7 +266,7 @@ jobs:
 
           These open-source installers are currently unsigned, so Windows SmartScreen may display an "Unknown publisher" warning on first launch (**More info** -> **Run anyway**).
 
-          You can verify download integrity using `SHA256SUMS.txt` or GitHub Build Provenance Attestations:
+          You can verify download integrity using `SHA256SUMS.txt` or GitHub Build Provenance Attestations (in-app updates also verify the Ed25519 `.sig` signature via `latest.json`):
 
           ```powershell
           Get-FileHash .\maestrinho_*_x64-setup.exe -Algorithm SHA256
