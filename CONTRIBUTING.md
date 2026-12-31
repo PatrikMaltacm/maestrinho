@@ -61,3 +61,11 @@ $env:CARGO_HTTP_CHECK_REVOKE="false"
 - Check existing [GitHub Issues](https://github.com/PatrikMaltacm/maestrinho/issues) first to avoid duplicates.
 - Use the structured Bug Report or Feature Request template when creating a new issue.
 - For security issues, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
+
+## Releases
+
+Windows x64 installers are built and attached to a **Draft Release** automatically by `.github/workflows/release.yml`:
+
+- Update the version consistently in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` (under `[package]`).
+- Push a matching `vX.Y.Z` tag (e.g., `v0.1.0`) or trigger the **Release** workflow manually via `workflow_dispatch`.
+- The pipeline verifies all tests and manifest versions, builds `maestrinho.exe`, `maestrinho-cli.exe`, and `maestrinho-mcp.exe`, packages NSIS + MSI installers, generates `SHA256SUMS.txt` and GitHub Build Provenance Attestations, and creates (or updates) a Draft Release for maintainer review.

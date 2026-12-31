@@ -3,6 +3,7 @@
 **English** | [Português (BR)](README.pt-BR.md)
 
 [![CI](https://github.com/PatrikMaltacm/maestrinho/actions/workflows/ci.yml/badge.svg)](https://github.com/PatrikMaltacm/maestrinho/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/PatrikMaltacm/maestrinho?display_name=tag)](https://github.com/PatrikMaltacm/maestrinho/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -35,6 +36,16 @@ Arrange multiple CLI agents side by side on a 2D canvas, connect them with visua
 | `src-tauri/src/bin/` | Companion CLI binaries bundled with the app: `maestrinho-cli` and `maestrinho-mcp` |
 | `docs/mcp-setup.md` | Local stdio MCP configuration guide for `agy`, Claude Code, and Codex |
 | `.maestrinho/` | Per-project workspace state (including Bands), terminal scrollbacks (`sessions/`), notes, and role definitions (gitignored in this repository) |
+
+## Download
+
+Grab the latest Windows x64 installer from [GitHub Releases](https://github.com/PatrikMaltacm/maestrinho/releases/latest):
+
+- **NSIS (`*-setup.exe`)** — Recommended all-in-one installer bundling `maestrinho.exe`, `maestrinho-cli.exe`, and `maestrinho-mcp.exe`.
+- **MSI (`*.msi`)** — Alternative Windows Installer package.
+- **Integrity** — Verify downloads against `SHA256SUMS.txt` and GitHub Build Provenance Attestations attached to each release.
+
+> **Note (Windows SmartScreen):** Open-source builds are currently unsigned, so SmartScreen may show an *Unknown publisher* prompt on first launch (**More info** → **Run anyway**).
 
 ## Prerequisites
 

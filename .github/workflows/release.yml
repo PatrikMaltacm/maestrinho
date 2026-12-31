@@ -1,0 +1,221 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag name for the draft release (defaults to v<version> from tauri.conf.json)'
+        required: false
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release-windows:
+    name: Build & Draft Release (Windows x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Verify version consistency and resolve tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $pkgVersion = (Get-Content -Path 'package.json' -Raw | ConvertFrom-Json).version
+          $tauriVersion = (Get-Content -Path 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+
+          $cargoLines = Get-Content -Path 'src-tauri/Cargo.toml'
+          $inPackage = $false
+          $cargoVersion = $null
+          foreach ($line in $cargoLines) {
+            if ($line -match '^\s*\[(.+)\]\s*$') {
+              $inPackage = ($Matches[1].Trim() -eq 'package')
+              continue
+            }
+            if ($inPackage -and $line -match '^\s*version\s*=\s*"([^"]+)"\s*$') {
+              $cargoVersion = $Matches[1]
+              break
+            }
+          }
+
+          if ([string]::IsNullOrWhiteSpace($pkgVersion) -or
+              [string]::IsNullOrWhiteSpace($tauriVersion) -or
+              [string]::IsNullOrWhiteSpace($cargoVersion)) {
+            throw "Failed to read version from manifests (package.json='$pkgVersion', tauri.conf.json='$tauriVersion', Cargo.toml='$cargoVersion')."
+          }
+
+          if (($pkgVersion -ne $tauriVersion) -or ($pkgVersion -ne $cargoVersion)) {
+            throw "Version mismatch across manifests: package.json='$pkgVersion', tauri.conf.json='$tauriVersion', Cargo.toml='$cargoVersion'."
+          }
+
+          if ($env:EVENT_NAME -eq 'push') {
+            $tag = $env:REF_NAME
+          } else {
+            $trimmedInput = if ($null -ne $env:INPUT_TAG) { $env:INPUT_TAG.Trim() } else { '' }
+            $tag = if ($trimmedInput) { $trimmedInput } else { "v$tauriVersion" }
+          }
+
+          $expectedTag = "v$tauriVersion"
+          if ($tag -ne $expectedTag) {
+            throw "Release tag '$tag' does not match manifest version '$expectedTag'."
+          }
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$tauriVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Validated release tag $tag (version $tauriVersion)"
+
+      - name: Install frontend dependencies & verify
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Rust tests
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build release binaries & Windows installers
+        run: |
+          cargo build --release --bins --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx tauri build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          foreach ($bin in @('maestrinho.exe', 'maestrinho-cli.exe', 'maestrinho-mcp.exe')) {
+            $binPath = Join-Path 'src-tauri/target/release' $bin
+            if (-not (Test-Path -Path $binPath -PathType Leaf)) {
+              throw "Expected release binary missing: $binPath"
+            }
+          }
+
+      - name: Stage assets & generate SHA256SUMS.txt
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if (Test-Path -Path 'release-assets') {
+            Remove-Item -Path 'release-assets' -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path 'release-assets' | Out-Null
+
+          $nsisFiles = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' -File -ErrorAction SilentlyContinue)
+          $msiFiles = @(Get-ChildItem -Path 'src-tauri/target/release/bundle/msi' -Filter '*.msi' -File -ErrorAction SilentlyContinue)
+
+          if ($nsisFiles.Count -eq 0) {
+            throw 'No NSIS installer (*-setup.exe) found under src-tauri/target/release/bundle/nsis.'
+          }
+          if ($msiFiles.Count -eq 0) {
+            throw 'No MSI installer (*.msi) found under src-tauri/target/release/bundle/msi.'
+          }
+
+          foreach ($file in ($nsisFiles + $msiFiles)) {
+            Copy-Item -Path $file.FullName -Destination 'release-assets'
+          }
+
+          $staged = Get-ChildItem -Path 'release-assets' -File | Sort-Object Name
+          $lines = foreach ($file in $staged) {
+            $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+
+          $sumPath = Join-Path (Resolve-Path 'release-assets') 'SHA256SUMS.txt'
+          [System.IO.File]::WriteAllText($sumPath, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
+
+          Write-Host 'Staged release assets:'
+          Get-ChildItem -Path 'release-assets' -File | Sort-Object Name | ForEach-Object {
+            Write-Host "  - $($_.Name) ($($_.Length) bytes)"
+          }
+          Write-Host 'SHA256SUMS.txt:'
+          Get-Content -Path $sumPath
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/*.exe
+            release-assets/*.msi
+
+      - name: Create or update draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $assetPaths = @(Get-ChildItem -Path 'release-assets' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $viewOutput = gh release view $tag --json isDraft 2>&1
+          $viewExit = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+
+          if ($viewExit -eq 0) {
+            $releaseInfo = ($viewOutput | Out-String) | ConvertFrom-Json
+            if (-not $releaseInfo.isDraft) {
+              throw "Refusing to overwrite already published release '$tag'."
+            }
+            Write-Host "Draft release '$tag' already exists; uploading assets with --clobber..."
+            gh release upload $tag @assetPaths --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $notes = @'
+          ## Windows x64 Installers
+
+          Both installers bundle `maestrinho.exe`, `maestrinho-cli.exe`, and `maestrinho-mcp.exe` together:
+
+          - **NSIS (`*-setup.exe`)** — Recommended for standard installation and reinstalls.
+          - **MSI (`*.msi`)** — Alternative Windows Installer package.
+
+          ## SmartScreen & Verification
+
+          These open-source installers are currently unsigned, so Windows SmartScreen may display an "Unknown publisher" warning on first launch (**More info** -> **Run anyway**).
+
+          You can verify download integrity using `SHA256SUMS.txt` or GitHub Build Provenance Attestations:
+
+          ```powershell
+          Get-FileHash .\maestrinho_*_x64-setup.exe -Algorithm SHA256
+          ```
+          '@
+
+            gh release create $tag @assetPaths --draft --target $env:GITHUB_SHA --title "maestrinho $tag" --notes $notes --generate-notes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

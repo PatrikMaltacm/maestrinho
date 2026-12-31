@@ -3,6 +3,7 @@
 [English](README.md) | **Português (BR)**
 
 [![CI](https://github.com/PatrikMaltacm/maestrinho/actions/workflows/ci.yml/badge.svg)](https://github.com/PatrikMaltacm/maestrinho/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/PatrikMaltacm/maestrinho?display_name=tag)](https://github.com/PatrikMaltacm/maestrinho/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -35,6 +36,16 @@ Organize múltiplos agentes CLI lado a lado em um canvas 2D, conecte cards com c
 | `src-tauri/src/bin/` | Binários auxiliares empacotados com o app: `maestrinho-cli` e `maestrinho-mcp` |
 | `docs/mcp-setup.md` | Guia de configuração do MCP stdio local para `agy`, Claude Code e Codex |
 | `.maestrinho/` | Estado local de workspace (incluindo Bands), scrollbacks de terminais (`sessions/`), notas e roles de cada projeto do usuário (ignorado neste repositório) |
+
+## Download
+
+Baixe o instalador Windows x64 mais recente em [GitHub Releases](https://github.com/PatrikMaltacm/maestrinho/releases/latest):
+
+- **NSIS (`*-setup.exe`)** — Instalador recomendado tudo-em-um com `maestrinho.exe`, `maestrinho-cli.exe` e `maestrinho-mcp.exe`.
+- **MSI (`*.msi`)** — Pacote alternativo Windows Installer.
+- **Integridade** — Confira os downloads usando `SHA256SUMS.txt` e as *Build Provenance Attestations* anexadas em cada release.
+
+> **Nota (Windows SmartScreen):** Como os instaladores open source ainda não possuem assinatura digital (*code signing*), o SmartScreen pode exibir o aviso de *Editor desconhecido* na primeira execução (**Mais informações** → **Executar assim mesmo**).
 
 ## Pré-requisitos
 
